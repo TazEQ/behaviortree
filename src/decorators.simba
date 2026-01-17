@@ -1,0 +1,440 @@
+(*
+## Decorators
+Decorator nodes for behavior trees.
+
+Decorators wrap a single child and modify its behavior.
+Inverter flips success/failure results.
+Retry repeats failed children.
+Timer decorators add cooldowns and timeouts.
+*)
+
+{$DEFINE WL_BEHAVIORTREE_DECORATORS_INCLUDED}
+
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+(*
+### TBehaviorTree.CreateInverter
+```pascal
+function TBehaviorTree.CreateInverter(Name: String; Child: TBTNodeHandle): TBTNodeHandle;
+```
+Creates an inverter that flips success/failure results.
+
+Example:
+```pascal
+NotEnemyNearby := MyTree.CreateInverter('Not Enemy Nearby', EnemyCheck);
+```
+*)
+function TBehaviorTree.CreateInverter(Name: String; Child: TBTNodeHandle): TBTNodeHandle;
+var
+  Node: ^TBTDecoratorNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Inverter, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Result.NodeType := EBTNodeType.Inverter;
+end;
+
+(*
+### TBehaviorTree.CreateForceSuccess
+```pascal
+function TBehaviorTree.CreateForceSuccess(Name: String; Child: TBTNodeHandle): TBTNodeHandle;
+```
+Creates a decorator that always returns success.
+
+Example:
+```pascal
+OptionalAction := MyTree.CreateForceSuccess('Optional', SomeAction);
+```
+*)
+function TBehaviorTree.CreateForceSuccess(Name: String; Child: TBTNodeHandle): TBTNodeHandle;
+var
+  Node: ^TBTDecoratorNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.ForceSuccess, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Result.NodeType := EBTNodeType.ForceSuccess;
+end;
+
+(*
+### TBehaviorTree.CreateForceFailure
+```pascal
+function TBehaviorTree.CreateForceFailure(Name: String; Child: TBTNodeHandle): TBTNodeHandle;
+```
+Creates a decorator that always returns failure.
+
+Example:
+```pascal
+DisabledAction := MyTree.CreateForceFailure('Disabled', SomeAction);
+```
+*)
+function TBehaviorTree.CreateForceFailure(Name: String; Child: TBTNodeHandle): TBTNodeHandle;
+var
+  Node: ^TBTDecoratorNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.ForceFailure, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Result.NodeType := EBTNodeType.ForceFailure;
+end;
+
+(*
+### TBehaviorTree.CreateRetry
+```pascal
+function TBehaviorTree.CreateRetry(Name: String; Child: TBTNodeHandle; MaxRetries: Integer): TBTNodeHandle;
+```
+Creates a retry decorator that repeats failed children.
+
+Example:
+```pascal
+RetryAction := MyTree.CreateRetry('Retry Connect', NetworkAction, 3);
+```
+*)
+function TBehaviorTree.CreateRetry(Name: String; Child: TBTNodeHandle; MaxRetries: Integer): TBTNodeHandle;
+var
+  Node: ^TBTRetryNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Retry, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.MaxRetries := MaxRetries;
+  Result.NodeType := EBTNodeType.Retry;
+end;
+
+(*
+### TBehaviorTree.CreateCooldown
+```pascal
+function TBehaviorTree.CreateCooldown(Name: String; Child: TBTNodeHandle; CooldownMS: Integer): TBTNodeHandle;
+```
+Creates a cooldown decorator that limits execution frequency.
+
+Example:
+```pascal
+CooledAttack := MyTree.CreateCooldown('Cooled Attack', SpecialAttack, 5000);
+```
+*)
+function TBehaviorTree.CreateCooldown(Name: String; Child: TBTNodeHandle; CooldownMS: Integer): TBTNodeHandle;
+var
+  Node: ^TBTTimerNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Cooldown, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.TimerDuration := CooldownMS;
+  Result.NodeType := EBTNodeType.Cooldown;
+end;
+
+(*
+### TBehaviorTree.CreateTimeout
+```pascal
+function TBehaviorTree.CreateTimeout(Name: String; Child: TBTNodeHandle; TimeoutMS: Integer): TBTNodeHandle;
+```
+Creates a timeout decorator that limits execution time.
+
+Example:
+```pascal
+TimedAction := MyTree.CreateTimeout('Timed Action', LongAction, 10000);
+```
+*)
+function TBehaviorTree.CreateTimeout(Name: String; Child: TBTNodeHandle; TimeoutMS: Integer): TBTNodeHandle;
+var
+  Node: ^TBTTimerNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Timeout, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.TimerDuration := TimeoutMS;
+  Result.NodeType := EBTNodeType.Timeout;
+end;
+
+(*
+### TBehaviorTree.CreateRepeater
+```pascal
+function TBehaviorTree.CreateRepeater(Name: String; Child: TBTNodeHandle; Count: Integer): TBTNodeHandle;
+```
+Creates a repeater that executes a child multiple times.
+
+Example:
+```pascal
+TripleShot := MyTree.CreateRepeater('Triple Shot', FireAction, 3);
+```
+*)
+function TBehaviorTree.CreateRepeater(Name: String; Child: TBTNodeHandle; Count: Integer): TBTNodeHandle;
+var
+  Node: ^TBTRepeaterNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Repeater, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.RepeatCount := Count;
+  Result.NodeType := EBTNodeType.Repeater;
+end;
+
+(*
+### TBehaviorTree.CreateConditional
+```pascal
+function TBehaviorTree.CreateConditional(Name: String; Child: TBTNodeHandle; ConditionFunc: TBTCondition): TBTNodeHandle;
+```
+Creates a conditional decorator that gates child execution.
+
+Example:
+```pascal
+ConditionalAttack := MyTree.CreateConditional('Conditional Attack', AttackAction, @IsWeaponLoaded);
+```
+*)
+function TBehaviorTree.CreateConditional(Name: String; Child: TBTNodeHandle; ConditionFunc: TBTCondition): TBTNodeHandle;
+var
+  Node: ^TBTConditionalNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Conditional, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.Condition := @ConditionFunc;
+  Result.NodeType := EBTNodeType.Conditional;
+end;
+
+(*
+### TBehaviorTree.CreateConditional
+```pascal
+function TBehaviorTree.CreateConditional(Name: String; Child: TBTNodeHandle; ConditionMethod: TBTConditionMethod): TBTNodeHandle;
+```
+Creates a conditional decorator using a method.
+
+Example:
+```pascal
+ConditionalHeal := MyTree.CreateConditional('Conditional Heal', HealAction, @Self.IsHealthLow);
+```
+*)
+function TBehaviorTree.CreateConditional(Name: String; Child: TBTNodeHandle; ConditionMethod: TBTConditionMethod): TBTNodeHandle; overload;
+var
+  Node: ^TBTConditionalNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Conditional, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.ConditionMethod := @ConditionMethod;
+  Result.NodeType := EBTNodeType.Conditional;
+end;
+
+(*
+### TBehaviorTree.CreateSubtree
+```pascal
+function TBehaviorTree.CreateSubtree(Name: String; SubtreeIndex: Integer): TBTNodeHandle;
+```
+Creates a subtree node that executes a separate behavior tree.
+
+Example:
+```pascal
+CombatSubtree := MyTree.CreateSubtree('Combat', CombatTreeIndex);
+```
+*)
+function TBehaviorTree.CreateSubtree(Name: String; SubtreeIndex: Integer): TBTNodeHandle;
+var
+  Node: ^TBTSubtreeNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Subtree, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.SubtreeIndex := SubtreeIndex;
+  Result.NodeType := EBTNodeType.Subtree;
+end;
+
+(*
+### TBehaviorTree.CreateLink
+```pascal
+function TBehaviorTree.CreateLink(Name: String; Target: TBTNodeHandle): TBTNodeHandle;
+```
+Creates a link node that jumps to another node.
+
+Example:
+```pascal
+LinkToCleanup := MyTree.CreateLink('Link to Cleanup', CleanupNode);
+```
+*)
+function TBehaviorTree.CreateLink(Name: String; Target: TBTNodeHandle): TBTNodeHandle;
+var
+  Node: ^TBTLinkNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Link, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.TargetNode := Target;
+  Result.NodeType := EBTNodeType.Link;
+end;
+
+// Executes decorator nodes by modifying child results
+function TBehaviorTree._ExecuteDecorator(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  DecoratorNode: ^TBTDecoratorNode;
+begin
+  case Handle.NodeType of
+    EBTNodeType.Inverter: DecoratorNode := @Self.InverterNodes[Handle.Index];
+    EBTNodeType.ForceSuccess: DecoratorNode := @Self.ForceSuccessNodes[Handle.Index];
+    EBTNodeType.ForceFailure: DecoratorNode := @Self.ForceFailureNodes[Handle.Index];
+  end;
+  case Handle.NodeType of
+    EBTNodeType.Inverter:
+        case Self._ExecuteNode(DecoratorNode^.Child, Depth + 1) of
+          EBTStatus.Success: Result := EBTStatus.Failure;
+          EBTStatus.Failure: Result := EBTStatus.Success;
+          EBTStatus.Running: Result := EBTStatus.Running;
+        end;
+    EBTNodeType.ForceSuccess: 
+        if Self._ExecuteNode(DecoratorNode^.Child, Depth + 1) = EBTStatus.Running then 
+          Result := EBTStatus.Running 
+        else 
+          Result := EBTStatus.Success;
+    EBTNodeType.ForceFailure: 
+        if Self._ExecuteNode(DecoratorNode^.Child, Depth + 1) = EBTStatus.Running then 
+          Result := EBTStatus.Running 
+        else 
+          Result := EBTStatus.Failure;
+  end;
+end;
+
+// Executes retry nodes by repeating child on failure
+function TBehaviorTree._ExecuteRetry(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  RetryNode: ^TBTRetryNode;
+begin
+  RetryNode := @Self.RetryNodes[Handle.Index];
+  Result := Self._ExecuteNode(RetryNode^.Child, Depth + 1);
+  if Result = EBTStatus.Failure then
+  begin
+    Inc(RetryNode^.State.RetryCount);
+    if RetryNode^.State.RetryCount > RetryNode^.MaxRetries then
+      Result := EBTStatus.Failure
+    else
+      Result := EBTStatus.Running;
+  end;
+  if Result <> EBTStatus.Running then RetryNode^.State.RetryCount := 0;
+end;
+
+// Executes timer nodes (cooldown and timeout) with time-based constraints
+function TBehaviorTree._ExecuteTimer(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  TimerNode: ^TBTTimerNode;
+begin
+  if Handle.NodeType = EBTNodeType.Cooldown then
+    TimerNode := @Self.CooldownNodes[Handle.Index]
+  else
+    TimerNode := @Self.TimeoutNodes[Handle.Index];
+
+  if Handle.NodeType = EBTNodeType.Cooldown then
+  begin
+    if (TimerNode^.EndTime > 0) and (Time() < TimerNode^.EndTime) then Exit(EBTStatus.Failure);
+    Result := Self._ExecuteNode(TimerNode^.Child, Depth + 1);
+    if Result <> EBTStatus.Running then
+      TimerNode^.EndTime := Time() + TimerNode^.TimerDuration;
+  end else // Timeout
+  begin
+    if TimerNode^.EndTime = 0 then
+      TimerNode^.EndTime := Time() + TimerNode^.TimerDuration;
+    if Time() >= TimerNode^.EndTime then
+    begin
+      TimerNode^.EndTime := 0;
+      Exit(EBTStatus.Failure);
+    end;
+    Result := Self._ExecuteNode(TimerNode^.Child, Depth + 1);
+    if Result <> EBTStatus.Running then
+      TimerNode^.EndTime := 0;
+  end;
+end;
+
+// Executes repeater nodes by looping child execution
+function TBehaviorTree._ExecuteRepeater(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  RepNode: ^TBTRepeaterNode;
+begin
+  RepNode := @Self.RepeaterNodes[Handle.Index];
+  if (RepNode^.RepeatCount > 0) and (RepNode^.State.RepeatCount >= RepNode^.RepeatCount) then
+  begin
+    RepNode^.State.RepeatCount := 0;
+    Exit(EBTStatus.Success);
+  end;
+  case Self._ExecuteNode(RepNode^.Child, Depth + 1) of
+    EBTStatus.Success:
+    begin
+      Inc(RepNode^.State.RepeatCount);
+      if (RepNode^.RepeatCount > 0) and (RepNode^.State.RepeatCount >= RepNode^.RepeatCount) then
+      begin
+        RepNode^.State.RepeatCount := 0;
+        Result := EBTStatus.Success;
+      end else
+        Result := EBTStatus.Running;
+    end;
+    EBTStatus.Failure:
+    begin
+      RepNode^.State.RepeatCount := 0;
+      Result := EBTStatus.Failure;
+    end;
+    EBTStatus.Running: Result := EBTStatus.Running;
+  end;
+end;
+
+// Executes conditional nodes by checking condition before running child
+function TBehaviorTree._ExecuteConditional(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  CondNode: ^TBTConditionalNode;
+begin
+  CondNode := @Self.ConditionalNodes[Handle.Index];
+  if Assigned(@CondNode^.Condition) then
+  begin
+    if CondNode^.Condition() then Result := Self._ExecuteNode(CondNode^.Child, Depth + 1) else Result := EBTStatus.Failure;
+  end else if Assigned(@CondNode^.ConditionMethod) then
+  begin
+    if CondNode^.ConditionMethod() then Result := Self._ExecuteNode(CondNode^.Child, Depth + 1) else Result := EBTStatus.Failure;
+  end else
+    Result := EBTStatus.Failure;
+end;
+
+// Executes subtree nodes by running separate behavior trees
+function TBehaviorTree._ExecuteSubtree(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  SubNode: ^TBTSubtreeNode;
+  Subtree: PBehaviorTree;
+begin
+  SubNode := @Self.SubtreeNodes[Handle.Index];
+  if (SubNode^.SubtreeIndex > -1) and (SubNode^.SubtreeIndex <= High(Self.Subtrees)) then
+  begin
+    Subtree := Self.Subtrees[SubNode^.SubtreeIndex];
+    if Subtree^.Root.Index < 0 then
+    begin
+      Self.SetError(EBTErrorType.NullReference, 'Subtree root node is not set', SubNode^.Base.Name);
+      Result := EBTStatus.Failure;
+    end
+    else
+    begin
+      // Increment depth counter to prevent circular references
+      Inc(Self.CurrentExecutionDepth);
+      if Self.CurrentExecutionDepth >= BT_MAX_RECURSION_DEPTH then
+      begin
+        Self.SetError(EBTErrorType.MaxDepthExceeded, 'Maximum recursion depth exceeded in subtree call', SubNode^.Base.Name);
+        Dec(Self.CurrentExecutionDepth);
+        Result := EBTStatus.Failure;
+      end
+      else
+      begin
+        // Share depth counter with subtree to track total execution depth
+        Subtree^.CurrentExecutionDepth := Self.CurrentExecutionDepth;
+        Result := Subtree^._ExecuteNode(Subtree^.Root, Depth + 1);
+        Self.CurrentExecutionDepth := Subtree^.CurrentExecutionDepth;
+        Dec(Self.CurrentExecutionDepth);
+      end;
+    end;
+  end
+  else
+  begin
+    Self.SetError(EBTErrorType.InvalidSubtree, 'Invalid subtree index: ' + IntToStr(SubNode^.SubtreeIndex), SubNode^.Base.Name);
+    Result := EBTStatus.Failure;
+  end;
+end;
+
+// Executes link nodes by jumping to target node
+function TBehaviorTree._ExecuteLink(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  LinkNode: ^TBTLinkNode;
+begin
+  LinkNode := @Self.LinkNodes[Handle.Index];
+  Result := Self._ExecuteNode(LinkNode^.TargetNode, Depth + 1);
+end; 

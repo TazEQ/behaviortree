@@ -1,0 +1,460 @@
+(*
+## Tree Management
+Core behavior tree management and execution.
+
+Setup -> build tree structure -> Tick repeatedly -> Free when done.
+*)
+
+{$DEFINE WL_BEHAVIORTREE_TREE_INCLUDED}
+
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+// Creates a new node of the specified type and returns a pointer to it
+function TBehaviorTree._CreateNode(NodeType: EBTNodeType; out Index: Integer): Pointer;
+var
+  StaticNode: ^TBTStaticConditionNode;
+begin
+  Result := nil;
+  case NodeType of
+    EBTNodeType.Action: begin Index := Length(Self.ActionNodes); SetLength(Self.ActionNodes, Index + 1); Result := @Self.ActionNodes[Index]; end;
+    EBTNodeType.Selector: begin Index := Length(Self.SelectorNodes); SetLength(Self.SelectorNodes, Index + 1); Result := @Self.SelectorNodes[Index]; end;
+    EBTNodeType.Sequence: begin Index := Length(Self.SequenceNodes); SetLength(Self.SequenceNodes, Index + 1); Result := @Self.SequenceNodes[Index]; end;
+    EBTNodeType.Inverter: begin Index := Length(Self.InverterNodes); SetLength(Self.InverterNodes, Index + 1); Result := @Self.InverterNodes[Index]; end;
+    EBTNodeType.Cooldown: begin Index := Length(Self.CooldownNodes); SetLength(Self.CooldownNodes, Index + 1); Result := @Self.CooldownNodes[Index]; end;
+    EBTNodeType.Retry: begin Index := Length(Self.RetryNodes); SetLength(Self.RetryNodes, Index + 1); Result := @Self.RetryNodes[Index]; end;
+    EBTNodeType.ForceSuccess: begin Index := Length(Self.ForceSuccessNodes); SetLength(Self.ForceSuccessNodes, Index + 1); Result := @Self.ForceSuccessNodes[Index]; end;
+    EBTNodeType.ForceFailure: begin Index := Length(Self.ForceFailureNodes); SetLength(Self.ForceFailureNodes, Index + 1); Result := @Self.ForceFailureNodes[Index]; end;
+    EBTNodeType.BlackboardCondition: begin Index := Length(Self.BlackboardConditionNodes); SetLength(Self.BlackboardConditionNodes, Index + 1); Result := @Self.BlackboardConditionNodes[Index]; end;
+    EBTNodeType.Subtree: begin Index := Length(Self.SubtreeNodes); SetLength(Self.SubtreeNodes, Index + 1); Result := @Self.SubtreeNodes[Index]; end;
+    EBTNodeType.ParallelSequence: begin Index := Length(Self.ParallelSequenceNodes); SetLength(Self.ParallelSequenceNodes, Index + 1); Result := @Self.ParallelSequenceNodes[Index]; end;
+    EBTNodeType.ParallelSelector: begin Index := Length(Self.ParallelSelectorNodes); SetLength(Self.ParallelSelectorNodes, Index + 1); Result := @Self.ParallelSelectorNodes[Index]; end;
+    EBTNodeType.Conditional: begin Index := Length(Self.ConditionalNodes); SetLength(Self.ConditionalNodes, Index + 1); Result := @Self.ConditionalNodes[Index]; end;
+    EBTNodeType.RandomSelector: begin Index := Length(Self.RandomSelectorNodes); SetLength(Self.RandomSelectorNodes, Index + 1); Result := @Self.RandomSelectorNodes[Index]; end;
+    EBTNodeType.WeightedSelector: begin Index := Length(Self.WeightedSelectorNodes); SetLength(Self.WeightedSelectorNodes, Index + 1); Result := @Self.WeightedSelectorNodes[Index]; end;
+    EBTNodeType.Timeout: begin Index := Length(Self.TimeoutNodes); SetLength(Self.TimeoutNodes, Index + 1); Result := @Self.TimeoutNodes[Index]; end;
+    EBTNodeType.Repeater: begin Index := Length(Self.RepeaterNodes); SetLength(Self.RepeaterNodes, Index + 1); Result := @Self.RepeaterNodes[Index]; end;
+    EBTNodeType.Condition: begin Index := Length(Self.ConditionNodes); SetLength(Self.ConditionNodes, Index + 1); Result := @Self.ConditionNodes[Index]; end;
+    EBTNodeType.BlackboardSelector: begin Index := Length(Self.BlackboardSelectorNodes); SetLength(Self.BlackboardSelectorNodes, Index + 1); Result := @Self.BlackboardSelectorNodes[Index]; end;
+    EBTNodeType.Link: begin Index := Length(Self.LinkNodes); SetLength(Self.LinkNodes, Index + 1); Result := @Self.LinkNodes[Index]; end;
+    EBTNodeType.WaitForEvent: begin Index := Length(Self.WaitForEventNodes); SetLength(Self.WaitForEventNodes, Index + 1); Result := @Self.WaitForEventNodes[Index]; end;
+    EBTNodeType.BroadcastEvent: begin Index := Length(Self.BroadcastEventNodes); SetLength(Self.BroadcastEventNodes, Index + 1); Result := @Self.BroadcastEventNodes[Index]; end;
+    EBTNodeType.EventCondition: begin Index := Length(Self.EventConditionNodes); SetLength(Self.EventConditionNodes, Index + 1); Result := @Self.EventConditionNodes[Index]; end;
+    EBTNodeType.ReactiveSelector: begin Index := Length(Self.ReactiveSelectorNodes); SetLength(Self.ReactiveSelectorNodes, Index + 1); Result := @Self.ReactiveSelectorNodes[Index]; end;
+    EBTNodeType.ReactiveSequence: begin Index := Length(Self.ReactiveSequenceNodes); SetLength(Self.ReactiveSequenceNodes, Index + 1); Result := @Self.ReactiveSequenceNodes[Index]; end;
+    EBTNodeType.DataGatherer: begin Index := Length(Self.DataGathererNodes); SetLength(Self.DataGathererNodes, Index + 1); Result := @Self.DataGathererNodes[Index]; end;
+    EBTNodeType.RepeatUntilSuccess: begin Index := Length(Self.RepeatUntilNodes); SetLength(Self.RepeatUntilNodes, Index + 1); Result := @Self.RepeatUntilNodes[Index]; end;
+    EBTNodeType.RepeatUntilFailure: begin Index := Length(Self.RepeatUntilNodes); SetLength(Self.RepeatUntilNodes, Index + 1); Result := @Self.RepeatUntilNodes[Index]; end;
+    EBTNodeType.Delay: begin Index := Length(Self.DelayNodes); SetLength(Self.DelayNodes, Index + 1); Result := @Self.DelayNodes[Index]; end;
+    EBTNodeType.Success: 
+      begin 
+        Index := Length(Self.StaticConditionNodes); 
+        SetLength(Self.StaticConditionNodes, Index + 1); 
+        StaticNode := @Self.StaticConditionNodes[Index];
+        StaticNode^.StaticResult := EBTStatus.Success;
+        Result := StaticNode;
+      end;
+    EBTNodeType.Failure: 
+      begin 
+        Index := Length(Self.StaticConditionNodes); 
+        SetLength(Self.StaticConditionNodes, Index + 1); 
+        StaticNode := @Self.StaticConditionNodes[Index];
+        StaticNode^.StaticResult := EBTStatus.Failure;
+        Result := StaticNode;
+      end;
+    EBTNodeType.Running: 
+      begin 
+        Index := Length(Self.StaticConditionNodes); 
+        SetLength(Self.StaticConditionNodes, Index + 1); 
+        StaticNode := @Self.StaticConditionNodes[Index];
+        StaticNode^.StaticResult := EBTStatus.Running;
+        Result := StaticNode;
+      end;
+    EBTNodeType.Probability: begin Index := Length(Self.ProbabilityNodes); SetLength(Self.ProbabilityNodes, Index + 1); Result := @Self.ProbabilityNodes[Index]; end;
+  end;
+end;
+
+(*
+### TBehaviorTree.AddSubtree
+```pascal
+function TBehaviorTree.AddSubtree(Subtree: PBehaviorTree): Integer;
+```
+Adds a subtree and shares blackboard resources.
+
+Example:
+```pascal
+CombatIndex := MainTree.AddSubtree(CombatTree);
+```
+*)
+function TBehaviorTree.AddSubtree(Subtree: PBehaviorTree): Integer;
+begin
+  Result := Length(Self.Subtrees);
+  SetLength(Self.Subtrees, Result + 1);
+  Self.Subtrees[Result] := Subtree;
+  
+  if Assigned(@Subtree^.Blackboard.Lock) and 
+     (@Subtree^.Blackboard.Lock <> @Self.Blackboard.Lock) then
+  begin
+    try
+      Subtree^.Blackboard.Free();
+    except
+    end;
+  end;
+  Subtree^.Blackboard := Self.Blackboard;
+  Subtree^.OwnerOfBlackboard := False;
+  
+  if Subtree^.OwnerOfLock and Assigned(@Subtree^.Lock) and 
+     (@Subtree^.Lock <> @Self.Lock) then
+  begin
+    try
+      Subtree^.Lock.Free();
+    except
+    end;
+    Subtree^.OwnerOfLock := False;
+  end;
+  Subtree^.Lock := Self.Lock;
+end;
+
+// Gets the base node structure from a node handle
+function TBehaviorTree._GetNodeBase(Handle: TBTNodeHandle): Pointer;
+begin
+  Result := nil;
+  if Handle.Index < 0 then Exit;
+  case Handle.NodeType of
+    EBTNodeType.Action: if Handle.Index < Length(Self.ActionNodes) then Result := @Self.ActionNodes[Handle.Index].Base;
+    EBTNodeType.Selector: if Handle.Index < Length(Self.SelectorNodes) then Result := @Self.SelectorNodes[Handle.Index].Base;
+    EBTNodeType.Sequence: if Handle.Index < Length(Self.SequenceNodes) then Result := @Self.SequenceNodes[Handle.Index].Base;
+    EBTNodeType.Inverter: if Handle.Index < Length(Self.InverterNodes) then Result := @Self.InverterNodes[Handle.Index].Base;
+    EBTNodeType.Cooldown: if Handle.Index < Length(Self.CooldownNodes) then Result := @Self.CooldownNodes[Handle.Index].Base;
+    EBTNodeType.Retry: if Handle.Index < Length(Self.RetryNodes) then Result := @Self.RetryNodes[Handle.Index].Base;
+    EBTNodeType.ForceSuccess: if Handle.Index < Length(Self.ForceSuccessNodes) then Result := @Self.ForceSuccessNodes[Handle.Index].Base;
+    EBTNodeType.ForceFailure: if Handle.Index < Length(Self.ForceFailureNodes) then Result := @Self.ForceFailureNodes[Handle.Index].Base;
+    EBTNodeType.BlackboardCondition: if Handle.Index < Length(Self.BlackboardConditionNodes) then Result := @Self.BlackboardConditionNodes[Handle.Index].Base;
+    EBTNodeType.Subtree: if Handle.Index < Length(Self.SubtreeNodes) then Result := @Self.SubtreeNodes[Handle.Index].Base;
+    EBTNodeType.ParallelSequence: if Handle.Index < Length(Self.ParallelSequenceNodes) then Result := @Self.ParallelSequenceNodes[Handle.Index].Base;
+    EBTNodeType.ParallelSelector: if Handle.Index < Length(Self.ParallelSelectorNodes) then Result := @Self.ParallelSelectorNodes[Handle.Index].Base;
+    EBTNodeType.Conditional: if Handle.Index < Length(Self.ConditionalNodes) then Result := @Self.ConditionalNodes[Handle.Index].Base;
+    EBTNodeType.RandomSelector: if Handle.Index < Length(Self.RandomSelectorNodes) then Result := @Self.RandomSelectorNodes[Handle.Index].Base;
+    EBTNodeType.WeightedSelector: if Handle.Index < Length(Self.WeightedSelectorNodes) then Result := @Self.WeightedSelectorNodes[Handle.Index].Base;
+    EBTNodeType.Timeout: if Handle.Index < Length(Self.TimeoutNodes) then Result := @Self.TimeoutNodes[Handle.Index].Base;
+    EBTNodeType.Repeater: if Handle.Index < Length(Self.RepeaterNodes) then Result := @Self.RepeaterNodes[Handle.Index].Base;
+    EBTNodeType.Condition: if Handle.Index < Length(Self.ConditionNodes) then Result := @Self.ConditionNodes[Handle.Index].Base;
+    EBTNodeType.BlackboardSelector: if Handle.Index < Length(Self.BlackboardSelectorNodes) then Result := @Self.BlackboardSelectorNodes[Handle.Index].Base;
+    EBTNodeType.Link: if Handle.Index < Length(Self.LinkNodes) then Result := @Self.LinkNodes[Handle.Index].Base;
+    EBTNodeType.WaitForEvent: if Handle.Index < Length(Self.WaitForEventNodes) then Result := @Self.WaitForEventNodes[Handle.Index].Base;
+    EBTNodeType.BroadcastEvent: if Handle.Index < Length(Self.BroadcastEventNodes) then Result := @Self.BroadcastEventNodes[Handle.Index].Base;
+    EBTNodeType.EventCondition: if Handle.Index < Length(Self.EventConditionNodes) then Result := @Self.EventConditionNodes[Handle.Index].Base;
+    EBTNodeType.ReactiveSelector: if Handle.Index < Length(Self.ReactiveSelectorNodes) then Result := @Self.ReactiveSelectorNodes[Handle.Index].Base;
+    EBTNodeType.ReactiveSequence: if Handle.Index < Length(Self.ReactiveSequenceNodes) then Result := @Self.ReactiveSequenceNodes[Handle.Index].Base;
+    EBTNodeType.DataGatherer: if Handle.Index < Length(Self.DataGathererNodes) then Result := @Self.DataGathererNodes[Handle.Index].Base;
+    EBTNodeType.RepeatUntilSuccess: if Handle.Index < Length(Self.RepeatUntilNodes) then Result := @Self.RepeatUntilNodes[Handle.Index].Base;
+    EBTNodeType.RepeatUntilFailure: if Handle.Index < Length(Self.RepeatUntilNodes) then Result := @Self.RepeatUntilNodes[Handle.Index].Base;
+    EBTNodeType.Delay: if Handle.Index < Length(Self.DelayNodes) then Result := @Self.DelayNodes[Handle.Index].Base;
+    EBTNodeType.Success: if Handle.Index < Length(Self.StaticConditionNodes) then Result := @Self.StaticConditionNodes[Handle.Index].Base;
+    EBTNodeType.Failure: if Handle.Index < Length(Self.StaticConditionNodes) then Result := @Self.StaticConditionNodes[Handle.Index].Base;
+    EBTNodeType.Running: if Handle.Index < Length(Self.StaticConditionNodes) then Result := @Self.StaticConditionNodes[Handle.Index].Base;
+    EBTNodeType.Probability: if Handle.Index < Length(Self.ProbabilityNodes) then Result := @Self.ProbabilityNodes[Handle.Index].Base;
+  end;
+end;
+
+// Gets the execution state from a node handle
+function TBehaviorTree._GetNodeState(Handle: TBTNodeHandle): Pointer;
+begin
+  Result := nil;
+  if Handle.Index < 0 then Exit;
+  case Handle.NodeType of
+    EBTNodeType.Action: if Handle.Index < Length(Self.ActionNodes) then Result := @Self.ActionNodes[Handle.Index].State;
+    EBTNodeType.Selector: if Handle.Index < Length(Self.SelectorNodes) then Result := @Self.SelectorNodes[Handle.Index].State;
+    EBTNodeType.Sequence: if Handle.Index < Length(Self.SequenceNodes) then Result := @Self.SequenceNodes[Handle.Index].State;
+    EBTNodeType.Inverter: if Handle.Index < Length(Self.InverterNodes) then Result := @Self.InverterNodes[Handle.Index].State;
+    EBTNodeType.Cooldown: if Handle.Index < Length(Self.CooldownNodes) then Result := @Self.CooldownNodes[Handle.Index].State;
+    EBTNodeType.Retry: if Handle.Index < Length(Self.RetryNodes) then Result := @Self.RetryNodes[Handle.Index].State;
+    EBTNodeType.ForceSuccess: if Handle.Index < Length(Self.ForceSuccessNodes) then Result := @Self.ForceSuccessNodes[Handle.Index].State;
+    EBTNodeType.ForceFailure: if Handle.Index < Length(Self.ForceFailureNodes) then Result := @Self.ForceFailureNodes[Handle.Index].State;
+    EBTNodeType.BlackboardCondition: if Handle.Index < Length(Self.BlackboardConditionNodes) then Result := @Self.BlackboardConditionNodes[Handle.Index].State;
+    EBTNodeType.Subtree: if Handle.Index < Length(Self.SubtreeNodes) then Result := @Self.SubtreeNodes[Handle.Index].State;
+    EBTNodeType.ParallelSequence: if Handle.Index < Length(Self.ParallelSequenceNodes) then Result := @Self.ParallelSequenceNodes[Handle.Index].State;
+    EBTNodeType.ParallelSelector: if Handle.Index < Length(Self.ParallelSelectorNodes) then Result := @Self.ParallelSelectorNodes[Handle.Index].State;
+    EBTNodeType.Conditional: if Handle.Index < Length(Self.ConditionalNodes) then Result := @Self.ConditionalNodes[Handle.Index].State;
+    EBTNodeType.RandomSelector: if Handle.Index < Length(Self.RandomSelectorNodes) then Result := @Self.RandomSelectorNodes[Handle.Index].State;
+    EBTNodeType.WeightedSelector: if Handle.Index < Length(Self.WeightedSelectorNodes) then Result := @Self.WeightedSelectorNodes[Handle.Index].State;
+    EBTNodeType.Timeout: if Handle.Index < Length(Self.TimeoutNodes) then Result := @Self.TimeoutNodes[Handle.Index].State;
+    EBTNodeType.Repeater: if Handle.Index < Length(Self.RepeaterNodes) then Result := @Self.RepeaterNodes[Handle.Index].State;
+    EBTNodeType.Condition: if Handle.Index < Length(Self.ConditionNodes) then Result := @Self.ConditionNodes[Handle.Index].State;
+    EBTNodeType.BlackboardSelector: if Handle.Index < Length(Self.BlackboardSelectorNodes) then Result := @Self.BlackboardSelectorNodes[Handle.Index].State;
+    EBTNodeType.Link: if Handle.Index < Length(Self.LinkNodes) then Result := @Self.LinkNodes[Handle.Index].State;
+    EBTNodeType.WaitForEvent: if Handle.Index < Length(Self.WaitForEventNodes) then Result := @Self.WaitForEventNodes[Handle.Index].State;
+    EBTNodeType.BroadcastEvent: if Handle.Index < Length(Self.BroadcastEventNodes) then Result := @Self.BroadcastEventNodes[Handle.Index].State;
+    EBTNodeType.EventCondition: if Handle.Index < Length(Self.EventConditionNodes) then Result := @Self.EventConditionNodes[Handle.Index].State;
+    EBTNodeType.ReactiveSelector: if Handle.Index < Length(Self.ReactiveSelectorNodes) then Result := @Self.ReactiveSelectorNodes[Handle.Index].State;
+    EBTNodeType.ReactiveSequence: if Handle.Index < Length(Self.ReactiveSequenceNodes) then Result := @Self.ReactiveSequenceNodes[Handle.Index].State;
+    EBTNodeType.DataGatherer: if Handle.Index < Length(Self.DataGathererNodes) then Result := @Self.DataGathererNodes[Handle.Index].State;
+    EBTNodeType.RepeatUntilSuccess: if Handle.Index < Length(Self.RepeatUntilNodes) then Result := @Self.RepeatUntilNodes[Handle.Index].State;
+    EBTNodeType.RepeatUntilFailure: if Handle.Index < Length(Self.RepeatUntilNodes) then Result := @Self.RepeatUntilNodes[Handle.Index].State;
+    EBTNodeType.Delay: if Handle.Index < Length(Self.DelayNodes) then Result := @Self.DelayNodes[Handle.Index].State;
+    EBTNodeType.Success: if Handle.Index < Length(Self.StaticConditionNodes) then Result := @Self.StaticConditionNodes[Handle.Index].State;
+    EBTNodeType.Failure: if Handle.Index < Length(Self.StaticConditionNodes) then Result := @Self.StaticConditionNodes[Handle.Index].State;
+    EBTNodeType.Running: if Handle.Index < Length(Self.StaticConditionNodes) then Result := @Self.StaticConditionNodes[Handle.Index].State;
+    EBTNodeType.Probability: if Handle.Index < Length(Self.ProbabilityNodes) then Result := @Self.ProbabilityNodes[Handle.Index].State;
+  end;
+end;
+
+// Gets the children array from a composite node handle
+function TBehaviorTree._GetNodeChildren(Handle: TBTNodeHandle): PBTNodeHandleArray;
+begin
+  Result := nil;
+  if Handle.Index < 0 then Exit;
+  case Handle.NodeType of
+    EBTNodeType.Selector: if Handle.Index < Length(Self.SelectorNodes) then Result := @Self.SelectorNodes[Handle.Index].Children;
+    EBTNodeType.Sequence: if Handle.Index < Length(Self.SequenceNodes) then Result := @Self.SequenceNodes[Handle.Index].Children;
+    EBTNodeType.ParallelSequence: if Handle.Index < Length(Self.ParallelSequenceNodes) then Result := @Self.ParallelSequenceNodes[Handle.Index].Children;
+    EBTNodeType.ParallelSelector: if Handle.Index < Length(Self.ParallelSelectorNodes) then Result := @Self.ParallelSelectorNodes[Handle.Index].Children;
+    EBTNodeType.RandomSelector: if Handle.Index < Length(Self.RandomSelectorNodes) then Result := @Self.RandomSelectorNodes[Handle.Index].Children;
+    EBTNodeType.WeightedSelector: if Handle.Index < Length(Self.WeightedSelectorNodes) then Result := @Self.WeightedSelectorNodes[Handle.Index].Children;
+    EBTNodeType.BlackboardSelector: if Handle.Index < Length(Self.BlackboardSelectorNodes) then Result := @Self.BlackboardSelectorNodes[Handle.Index].Children;
+    EBTNodeType.ReactiveSelector: if Handle.Index < Length(Self.ReactiveSelectorNodes) then Result := @Self.ReactiveSelectorNodes[Handle.Index].Children;
+    EBTNodeType.ReactiveSequence: if Handle.Index < Length(Self.ReactiveSequenceNodes) then Result := @Self.ReactiveSequenceNodes[Handle.Index].Children;
+  end;
+end;
+
+// Gets the display name from a node handle
+function TBehaviorTree._GetNodeName(Handle: TBTNodeHandle): String;
+var
+  NodeBase: ^TBTNodeBase;
+begin
+  NodeBase := Self._GetNodeBase(Handle);
+  if NodeBase <> nil then
+    Result := NodeBase^.Name
+  else
+    Result := 'Unknown';
+end;
+
+// Converts status enum to display icon
+function TBehaviorTree._GetStatusIcon(Status: EBTStatus): String;
+begin
+  case Status of
+    EBTStatus.Success: Result := '[OK]';
+    EBTStatus.Failure: Result := '[FAIL]';
+    EBTStatus.Running: Result := '[RUN]';
+    else Result := '[?]';
+  end;
+end;
+
+// Converts status enum to string
+function TBehaviorTree._StatusToString(Status: EBTStatus): String;
+begin
+  case Status of
+    EBTStatus.Success: Result := 'SUCCESS';
+    EBTStatus.Failure: Result := 'FAILURE';
+    EBTStatus.Running: Result := 'RUNNING';
+    else Result := 'UNKNOWN';
+  end;
+end;
+
+(*
+### TBehaviorTree.Tick
+```pascal
+function TBehaviorTree.Tick(): EBTStatus;
+```
+Executes the behavior tree by running the root node.
+
+Example:
+```pascal
+Status := MyTree.Tick();
+```
+*)
+function TBehaviorTree.Tick(): EBTStatus;
+var
+  PreviousStatusInt: Integer;
+  StatusChanged: Boolean;
+begin
+  if not Assigned(@Self.Lock) then
+    Self.Setup('DefaultTree');
+  if Self.Root.Index < 0 then
+  begin
+    Self.SetError(EBTErrorType.NullReference, 'Root node is not set', '');
+    Exit(EBTStatus.Failure);
+  end;
+  
+  PreviousStatusInt := Self.Blackboard.Get('_bt_last_status', 0);
+  
+  Self.CurrentExecutionDepth := 0;
+  Result := Self._ExecuteNode(Self.Root, 0);
+  
+  StatusChanged := (Integer(Result) <> PreviousStatusInt);
+  if StatusChanged then
+  begin
+    Self.Blackboard.Put('_bt_last_status', Integer(Result));
+    Self._EmitStateChanged();
+  end;
+end;
+
+// Recursively executes a node and its children, handling all node types
+function TBehaviorTree._ExecuteNode(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  StartTime: Double;
+  NodeBase: ^TBTNodeBase;
+  NodeState: ^TBTNodeState;
+begin
+  if (Handle.Index < 0) then
+  begin
+    Self.SetError(EBTErrorType.NullReference, 'Node handle is invalid', '');
+    Exit(EBTStatus.Failure);
+  end;
+
+  NodeBase := Self._GetNodeBase(Handle);
+  NodeState := Self._GetNodeState(Handle);
+
+  if (NodeBase = nil) or (NodeState = nil) then
+  begin
+      Self.SetError(EBTErrorType.InvalidNode, 'Failed to get node from handle', '');
+      Exit(EBTStatus.Failure);
+  end;
+
+  if Depth >= BT_MAX_RECURSION_DEPTH then
+  begin
+    Self.SetError(EBTErrorType.MaxDepthExceeded, 'Maximum recursion depth exceeded', NodeBase^.Name);
+    Exit(EBTStatus.Failure);
+  end;
+
+  if Self.InterruptRequested then
+  begin
+    if Self.DebugLevel >= EBTDebugLevel.Normal then
+      WriteLn(Format('[INTERRUPT] Node "%s" interrupted by priority event: %s', [NodeBase^.Name, Self.InterruptReason]));
+    Self.InterruptRequested := False;
+    Exit(EBTStatus.Failure);
+  end;
+
+  // Only initialize timing if needed for debugging
+  if Self.DebugLevel = EBTDebugLevel.Verbose then
+    StartTime := PerformanceTime();
+
+  if Self.DebugLevel in [EBTDebugLevel.Normal, EBTDebugLevel.Verbose] then
+    WriteLn(Format('%s--> %s', [''.PadLeft(Depth * 2), NodeBase^.Name]));
+
+  Inc(NodeState^.ExecutionCount);
+
+  case Handle.NodeType of
+    EBTNodeType.Action: Result := Self._ExecuteAction(Handle);
+    EBTNodeType.Selector, EBTNodeType.Sequence, EBTNodeType.RandomSelector: Result := Self._ExecuteComposite(Handle, Depth);
+    EBTNodeType.Inverter, EBTNodeType.ForceSuccess, EBTNodeType.ForceFailure: Result := Self._ExecuteDecorator(Handle, Depth);
+    EBTNodeType.ParallelSelector: Result := Self._HandleParallelNode(Handle, Depth);
+    EBTNodeType.ParallelSequence: Result := Self._HandleParallelNode(Handle, Depth);
+    EBTNodeType.Retry: Result := Self._ExecuteRetry(Handle, Depth);
+    EBTNodeType.Cooldown, EBTNodeType.Timeout: Result := Self._ExecuteTimer(Handle, Depth);
+    EBTNodeType.BlackboardCondition: Result := Self._ExecuteBlackboardCondition(Handle);
+    EBTNodeType.Conditional: Result := Self._ExecuteConditional(Handle, Depth);
+    EBTNodeType.Condition: Result := Self._ExecuteCondition(Handle);
+    EBTNodeType.WeightedSelector: Result := Self._ExecuteWeightedSelector(Handle, Depth);
+    EBTNodeType.BlackboardSelector: Result := Self._ExecuteBlackboardSelector(Handle, Depth);
+    EBTNodeType.Repeater: Result := Self._ExecuteRepeater(Handle, Depth);
+    EBTNodeType.Subtree: Result := Self._ExecuteSubtree(Handle, Depth);
+    EBTNodeType.Link: Result := Self._ExecuteLink(Handle, Depth);
+    EBTNodeType.WaitForEvent: Result := Self._ExecuteWaitForEvent(Handle);
+    EBTNodeType.BroadcastEvent: Result := Self._ExecuteBroadcastEvent(Handle);
+    EBTNodeType.EventCondition: Result := Self._ExecuteEventCondition(Handle);
+    EBTNodeType.ReactiveSelector: Result := Self._ExecuteReactiveComposite(Handle, Depth);
+    EBTNodeType.ReactiveSequence: Result := Self._ExecuteReactiveComposite(Handle, Depth);
+    EBTNodeType.DataGatherer: Result := Self._ExecuteDataGatherer(Handle);
+    EBTNodeType.RepeatUntilSuccess: Result := Self._ExecuteRepeatUntil(Handle, Depth);
+    EBTNodeType.RepeatUntilFailure: Result := Self._ExecuteRepeatUntil(Handle, Depth);
+    EBTNodeType.Delay: Result := Self._ExecuteDelay(Handle);
+    EBTNodeType.Success: Result := Self._ExecuteStaticCondition(Handle);
+    EBTNodeType.Failure: Result := Self._ExecuteStaticCondition(Handle);
+    EBTNodeType.Running: Result := Self._ExecuteStaticCondition(Handle);
+    EBTNodeType.Probability: Result := Self._ExecuteProbability(Handle);
+    else
+    begin
+      Self.SetError(EBTErrorType.InvalidNode, 'Unknown or unhandled node type: ' + ToStr(Handle.NodeType), NodeBase^.Name);
+      Result := EBTStatus.Failure;
+    end;
+  end;
+
+  if Self.DebugLevel = EBTDebugLevel.Verbose then
+    Self._AddTraceEntry(''.PadLeft(Depth, '/') + NodeBase^.Name, NodeBase^.Name, Result, PerformanceTime() - StartTime, Depth);
+  if Self.DebugLevel in [EBTDebugLevel.Normal, EBTDebugLevel.Verbose] then
+    WriteLn(Format('%s<-- %s %s', [''.PadLeft(Depth * 2), NodeBase^.Name, Self._GetStatusIcon(Result)]));
+end;
+
+(*
+### TBehaviorTree.Setup
+```pascal
+procedure TBehaviorTree.Setup(TreeName: String);
+```
+Initializes the behavior tree with default settings.
+
+Example:
+```pascal
+MyTree.Setup('AI Controller');
+```
+*)
+procedure TBehaviorTree.Setup(TreeName: String);
+begin
+  Self.Name := TreeName;
+  Self.Blackboard.Setup();
+  Self.DefaultParallelTimeoutMS := 10000;
+  Self.Lock := TLock.Create();
+  Self.OwnerOfLock := True;
+  Self.OwnerOfBlackboard := True;
+  Self.DebugLevel := EBTDebugLevel.Errors;
+  Self.MaxTraceSize := 100;
+  Self.CurrentExecutionDepth := 0;
+  Self.Root.Index := -1;
+  Self.Root.NodeType := EBTNodeType.Action;
+  Self.InterruptRequested := False;
+  Self.InterruptReason := '';
+end;
+
+(*
+### TBehaviorTree.Free
+```pascal
+procedure TBehaviorTree.Free();
+```
+Cleans up all resources used by the behavior tree.
+
+Example:
+```pascal
+MyTree.Free();
+```
+*)
+procedure TBehaviorTree.Free();
+var
+  i: Integer;
+begin
+  for i := 0 to High(Self.Subtrees) do
+    if Self.Subtrees[i] <> nil then
+    begin
+      Self.Subtrees[i]^.Free();
+      Dispose(Self.Subtrees[i]);
+      Self.Subtrees[i] := nil;
+    end;
+  if Self.ParallelEnabled then
+    Self.ThreadManager.Free();
+  if Self.OwnerOfBlackboard then
+    Self.Blackboard.Free();
+  if Self.OwnerOfLock and Assigned(@Self.Lock) then
+    Self.Lock.Free();
+end;
+
+(*
+### TBehaviorTree.SetDebugLevel
+```pascal
+procedure TBehaviorTree.SetDebugLevel(Level: EBTDebugLevel);
+```
+Sets the debug verbosity level.
+
+Example:
+```pascal
+MyTree.SetDebugLevel(EBTDebugLevel.Verbose); // Detailed logging
+MyTree.SetDebugLevel(EBTDebugLevel.Silent);  // No logging
+```
+*)
+procedure TBehaviorTree.SetDebugLevel(Level: EBTDebugLevel);
+begin
+  Self.DebugLevel := Level;
+  if Level = EBTDebugLevel.Verbose then
+    Self.Blackboard.EnableTracing := True
+  else
+    Self.Blackboard.EnableTracing := False;
+end; 

@@ -1,0 +1,214 @@
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+var
+  g_MainActionCount: Integer;
+  g_SubActionCount: Integer;
+
+function MainAction(): EBTStatus; begin Inc(g_MainActionCount); Result := EBTStatus.Success; end;
+function SubAction(): EBTStatus; begin Inc(g_SubActionCount); Result := EBTStatus.Success; end;
+
+procedure Test_Node_Subtree(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  mainTree: TBehaviorTree;
+  subTree: PBehaviorTree;
+  subtreeIndex: Integer;
+begin
+  g_MainActionCount := 0;
+  g_SubActionCount := 0;
+
+  mainTree.Setup('MainTree');
+  mainTree.SetDebugLevel(dLevel);
+  New(subTree);
+  subTree^.Setup('SubBehavior');
+  subTree^.Root := subTree^.CreateAction('SubAct', @SubAction);
+  subtreeIndex := mainTree.AddSubtree(subTree);
+
+  mainTree.Root := mainTree.CreateSequence('MainSeq', [
+    mainTree.CreateAction('MainAct', @MainAction),
+    mainTree.CreateSubtree('CallSub', subtreeIndex)
+  ]);
+
+  _Assert(mainTree.Tick() = EBTStatus.Success, 'Subtree: Tree should execute successfully');
+  _Assert((g_MainActionCount = 1) and (g_SubActionCount = 1), 'Subtree: Both main and sub actions should execute');
+
+  mainTree.Free();
+end;
+
+procedure Test_Node_Link(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  subBranchRoot: TBTNodeHandle;
+begin
+  g_MainActionCount := 0;
+  g_SubActionCount := 0;
+
+  tree.Setup('LinkTestTree');
+  tree.SetDebugLevel(dLevel);
+  subBranchRoot := tree.CreateAction('SubBranchAct', @SubAction);
+
+  tree.Root := tree.CreateSequence('MainSeq', [
+    tree.CreateAction('MainAct', @MainAction),
+    tree.CreateLink('LinkToBranch', subBranchRoot)
+  ]);
+
+  _Assert(tree.Tick() = EBTStatus.Success, 'Link: Tree with link should execute successfully');
+  _Assert((g_MainActionCount = 1) and (g_SubActionCount = 1), 'Link: Both main and linked actions should execute');
+
+  tree.Free();
+end;
+
+var
+  g_MemCounter: Integer;
+  g_MemShouldFailAt: Integer;
+
+function Mem_CountingSuccess(): EBTStatus;
+begin
+  Inc(g_MemCounter);
+  Result := EBTStatus.Success;
+end;
+
+function Mem_RunThenSucceed(): EBTStatus;
+begin
+  Inc(g_MemCounter);
+  if g_MemCounter < g_MemShouldFailAt then
+    Result := EBTStatus.Running
+  else
+    Result := EBTStatus.Success;
+end;
+
+procedure Test_Sequence_WithMemory(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('SequenceMemoryTest');
+  tree.SetDebugLevel(dLevel);
+  g_MemCounter := 0;
+  g_MemShouldFailAt := 4;
+
+  tree.Root := tree.CreateSequence('MemSeq', [
+    tree.CreateAction('A', @Mem_CountingSuccess),
+    tree.CreateAction('B_RunThenSuccess', @Mem_RunThenSucceed),
+    tree.CreateAction('C', @Mem_CountingSuccess)
+  ], True);
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Running, 'MemSeq Tick 1: Should be Running');
+  _Assert(g_MemCounter = 2, 'MemSeq Tick 1: Counter should be 2');
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Running, 'MemSeq Tick 2: Should still be Running');
+  _Assert(g_MemCounter = 3, 'MemSeq Tick 2: Counter should be 3');
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'MemSeq Tick 3: Should succeed');
+  _Assert(g_MemCounter = 5, 'MemSeq Tick 3: All nodes should have run');
+
+  tree.Free();
+end;
+
+procedure Test_Multiple_Subtrees(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  mainTree: TBehaviorTree;
+  subTree1, subTree2: PBehaviorTree;
+  idx1, idx2: Integer;
+begin
+  g_MainActionCount := 0;
+  g_SubActionCount := 0;
+
+  mainTree.Setup('MultiSubtreeTest');
+  mainTree.SetDebugLevel(dLevel);
+  
+  New(subTree1);
+  subTree1^.Setup('SubTree1');
+  subTree1^.Root := subTree1^.CreateAction('Sub1Action', @SubAction);
+  idx1 := mainTree.AddSubtree(subTree1);
+  
+  New(subTree2);
+  subTree2^.Setup('SubTree2');
+  subTree2^.Root := subTree2^.CreateAction('Sub2Action', @SubAction);
+  idx2 := mainTree.AddSubtree(subTree2);
+
+  mainTree.Root := mainTree.CreateSequence('MainSeq', [
+    mainTree.CreateAction('MainAction', @MainAction),
+    mainTree.CreateSubtree('CallSub1', idx1),
+    mainTree.CreateSubtree('CallSub2', idx2)
+  ]);
+
+  _Assert(mainTree.Tick() = EBTStatus.Success, 'Multiple Subtrees: Should execute successfully');
+  _Assert(g_MainActionCount = 1, 'Multiple Subtrees: Main action should execute once');
+  _Assert(g_SubActionCount = 2, 'Multiple Subtrees: Both sub actions should execute');
+
+  mainTree.Free();
+end;
+
+procedure Test_Nested_Links(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  linkTarget1, linkTarget2, mainSeq: TBTNodeHandle;
+begin
+  g_MainActionCount := 0;
+  g_SubActionCount := 0;
+
+  tree.Setup('NestedLinksTest');
+  tree.SetDebugLevel(dLevel);
+  
+  linkTarget1 := tree.CreateAction('Target1', @MainAction);
+  linkTarget2 := tree.CreateAction('Target2', @SubAction);
+  
+  mainSeq := tree.CreateSequence('MainSeq', [
+    tree.CreateLink('Link1', linkTarget1),
+    tree.CreateSelector('NestedSel', [
+      tree.CreateLink('Link2', linkTarget2),
+      tree.CreateAction('Fallback', @MainAction)
+    ])
+  ]);
+  
+  tree.Root := mainSeq;
+
+  _Assert(tree.Tick() = EBTStatus.Success, 'Nested Links: Should execute successfully');
+  _Assert(g_MainActionCount = 1, 'Nested Links: Main action should execute once');
+  _Assert(g_SubActionCount = 1, 'Nested Links: Sub action should execute once');
+
+  tree.Free();
+end;
+
+procedure Test_Memory_With_Selector(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('SelectorMemoryTest');
+  tree.SetDebugLevel(dLevel);
+  
+  tree.Root := tree.CreateSelector('MemSelector', [
+    tree.CreateAction('AlwaysFail', @Mem_CountingSuccess),
+    tree.CreateAction('RunThenSucceed', @Mem_RunThenSucceed)
+  ], True);
+
+  g_MemCounter := 0;
+  g_MemShouldFailAt := 3;
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Selector Memory: Should succeed immediately');
+  _Assert(g_MemCounter = 1, 'Selector Memory: Should only run first action');
+
+  tree.Free();
+end;
+
+procedure RunTreeManagementTests(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+begin
+  WriteLn('Running Tree Management Tests...');
+  
+  Test_Node_Subtree(dLevel);
+  Test_Node_Link(dLevel);
+  Test_Multiple_Subtrees(dLevel);
+  Test_Nested_Links(dLevel);
+  
+  Test_Sequence_WithMemory(dLevel);
+  Test_Memory_With_Selector(dLevel);
+  
+  WriteLn('...Tree Management Tests Passed.');
+end;

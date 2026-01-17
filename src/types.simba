@@ -1,0 +1,437 @@
+(*
+## Types
+Core types for behavior trees.
+*)
+
+{$DEFINE WL_BEHAVIORTREE_TYPES_INCLUDED}
+{$IFNDEF WL_THREADING_INCLUDED}
+  {$INCLUDE_ONCE WaspLib/utils/threading.simba}
+{$ENDIF}
+{$IFNDEF WL_BLACKBOARD_INCLUDED}
+  {$INCLUDE_ONCE blackboard.simba}
+{$ENDIF}
+{$SCOPEDENUMS ON}
+
+const
+  BT_MAX_RECURSION_DEPTH = 256;
+
+type
+  (*
+  ### EBTStatus
+  Execution status returned by nodes.
+  
+  ```pascal
+  function MyAction(): EBTStatus;
+  begin
+    if TaskCompleted then
+      Result := EBTStatus.Success
+    else if TaskFailed then
+      Result := EBTStatus.Failure
+    else
+      Result := EBTStatus.Running;
+  end;
+  ```
+  *)
+  EBTStatus = (Failure, Success, Running);
+
+  (*
+  ### EBTDebugLevel
+  Debug output verbosity levels.
+  
+  ```pascal
+  MyTree.SetDebugLevel(EBTDebugLevel.Verbose); // Detailed logging
+  MyTree.SetDebugLevel(EBTDebugLevel.Silent);  // No logging
+  ```
+  *)
+  EBTDebugLevel = (Silent, Errors, Normal, Verbose);
+
+  (*
+  ### EBTErrorType
+  Types of errors that can occur.
+  
+  ```pascal
+  if MyTree.HasErrors() then
+  begin
+    Error := MyTree.GetLastError();
+    case Error.ErrorType of
+      EBTErrorType.BlackboardError: WriteLn('Blackboard issue');
+      EBTErrorType.InvalidNode: WriteLn('Node configuration issue');
+    end;
+  end;
+  ```
+  *)
+  EBTErrorType = (None, InvalidNode, NullReference, MaxDepthExceeded, InvalidSubtree, BlackboardError);
+
+  (*
+  ### TBTAction
+  Function type for action nodes.
+  
+  ```pascal
+  function MyAction(): EBTStatus;
+  begin
+    // Your action logic here
+    Result := EBTStatus.Success;
+  end;
+  
+  ActionNode := MyTree.CreateAction('My Action', @MyAction);
+  ```
+  *)
+  TBTAction = function(): EBTStatus;
+
+  (*
+  ### TBTActionMethod
+  Method type for action nodes.
+  
+  ```pascal
+  function TMyAI.MyAction(): EBTStatus;
+  begin
+    // Access object properties
+    Result := EBTStatus.Success;
+  end;
+  
+  ActionNode := MyTree.CreateAction('My Action', @Self.MyAction);
+  ```
+  *)
+  TBTActionMethod = function(): EBTStatus of object;
+
+  (*
+  ### TBTCondition
+  Function type for condition nodes.
+  
+  ```pascal
+  function IsEnemyNearby(): Boolean;
+  begin
+    Result := CalculateEnemyDistance() < 100;
+  end;
+  
+  ConditionNode := MyTree.CreateCondition('Enemy Nearby', @IsEnemyNearby);
+  ```
+  *)
+  TBTCondition = function(): Boolean;
+
+  (*
+  ### TBTConditionMethod
+  Method type for condition nodes.
+  
+  ```pascal
+  function TMyAI.IsHealthLow(): Boolean;
+  begin
+    Result := Self.PlayerHealth < 25;
+  end;
+  
+  ConditionNode := MyTree.CreateCondition('Health Low', @Self.IsHealthLow);
+  ```
+  *)
+  TBTConditionMethod = function(): Boolean of object;
+
+  // Node types enum
+  EBTNodeType = (
+    Action, Selector, Sequence, Inverter, Cooldown, Retry,
+    ForceSuccess, ForceFailure, BlackboardCondition, Subtree,
+    ParallelSequence, ParallelSelector, Conditional, RandomSelector,
+    WeightedSelector, Timeout, Repeater, Condition, BlackboardSelector,
+    Link, WaitForEvent, BroadcastEvent, EventCondition,
+    ReactiveSelector, ReactiveSequence, DataGatherer,
+    RepeatUntilSuccess, RepeatUntilFailure, Delay, Success, Failure, Running, Probability
+  );
+
+  // Forward declarations
+  PBehaviorTree = ^TBehaviorTree;
+
+  // Node handle
+  TBTNodeHandle = record
+    Index: Integer;
+    NodeType: EBTNodeType;
+  end;
+
+  TBTNodeHandleArray = array of TBTNodeHandle;
+  PBTNodeHandleArray = ^TBTNodeHandleArray;
+
+  // Base node structure
+  TBTNodeBase = record
+    Name: String;
+  end;
+
+  // Node execution state
+  TBTNodeState = record
+    ExecutionCount: Integer;
+    RunningChildIndex: Integer;
+    RetryCount: Integer;
+    RepeatCount: Integer;
+  end;
+
+  // Specific node types
+  TBTActionNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Action: TBTAction;
+    ActionMethod: TBTActionMethod;
+  end;
+
+  TBTCompositeNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Children: TBTNodeHandleArray;
+    HasMemory: Boolean;
+  end;
+
+  TBTDecoratorNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Child: TBTNodeHandle;
+  end;
+
+  TBTRetryNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Child: TBTNodeHandle;
+    MaxRetries: Integer;
+  end;
+
+  TBTTimerNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Child: TBTNodeHandle;
+    TimerDuration: Integer;
+    EndTime: Int64;
+  end;
+
+  TBTBlackboardConditionNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    BlackboardKey: String;
+    CompareValue: Variant;
+    BlackboardOperator: EBBOperator;
+  end;
+
+  TBTConditionalNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Child: TBTNodeHandle;
+    Condition: TBTCondition;
+    ConditionMethod: TBTConditionMethod;
+  end;
+
+  TBTConditionNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Condition: TBTCondition;
+    ConditionMethod: TBTConditionMethod;
+  end;
+
+  TBTWeightedSelectorNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Children: TBTNodeHandleArray;
+    Weights: TSingleArray;
+  end;
+
+  TBTBlackboardSelectorNode = record
+      Base: TBTNodeBase;
+      State: TBTNodeState;
+      Children: TBTNodeHandleArray;
+      BlackboardKey: String;
+  end;
+
+  TBTRepeaterNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Child: TBTNodeHandle;
+    RepeatCount: Integer;
+  end;
+
+  TBTSubtreeNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    SubtreeIndex: Integer;
+  end;
+
+  TBTParallelTaskExecutor = record
+    Tree: PBehaviorTree;
+    NodeHandle: TBTNodeHandle;
+    ChildIndex: Integer;
+    Depth: Integer;
+  end;
+
+  TBTParallelNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Children: TBTNodeHandleArray;
+    ParallelTimeoutMS: Integer;
+    ParallelResults: array of EBTStatus;
+    ParallelCompleted: array of Boolean;
+    ParallelTasksSubmitted: Boolean;
+    ParallelStartTime: Int64;
+    Executors: array of TBTParallelTaskExecutor;
+  end;
+
+  TBTLinkNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    TargetNode: TBTNodeHandle;
+  end;
+
+  TBTWaitForEventNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    EventName: String;
+    IsListening: Boolean;
+    EventReceived: Boolean;
+    EventData: Variant;
+  end;
+
+  TBTBroadcastEventNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    EventName: String;
+    EventData: Variant;
+  end;
+
+  TBTEventConditionNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    EventName: String;
+    ConsumeEvent: Boolean;
+  end;
+
+  TBTReactiveNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Children: TBTNodeHandleArray;
+    LastConditionStates: array of EBTStatus;
+    RunningChildIndex: Integer;
+    ConditionCheckMask: array of Boolean;
+    LastActivityTimestamp: Double;
+  end;
+
+  TBTDataGathererNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    BlackboardKey: String;
+    GatherFunction: TBTAction;
+    GatherMethod: TBTActionMethod;
+    UpdateInterval: Integer;
+    LastUpdateTime: Double;
+    ContinuousUpdate: Boolean;
+  end;
+
+  TBTRepeatUntilNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    Child: TBTNodeHandle;
+    RepeatUntilSuccess: Boolean;
+    MaxTries: Integer;
+    CurrentTries: Integer;
+  end;
+
+  TBTDelayNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    DelayMS: Integer;
+    StartTime: Int64;
+  end;
+
+  TBTStaticConditionNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    AlwaysTrue: Boolean;
+    StaticResult: EBTStatus;
+  end;
+
+  TBTProbabilityNode = record
+    Base: TBTNodeBase;
+    State: TBTNodeState;
+    SuccessChance: Single;
+  end;
+
+  (*
+  ### TBTError
+  Error information structure.
+  
+  ```pascal
+  if MyTree.HasErrors() then
+  begin
+    Error := MyTree.GetLastError();
+    WriteLn(Format('Error in node "%s": %s', [Error.NodeName, Error.Message]));
+  end;
+  ```
+  *)
+  TBTError = record
+    ErrorType: EBTErrorType;
+    Message: String;
+    NodeName: String;
+    Timestamp: Int64;
+  end;
+
+  // Debugging types (for verbose mode)
+  TBTExecutionTrace = record
+    NodePath: String;
+    NodeName: String;
+    Status: EBTStatus;
+    ExecutionTime: Double;
+    Depth: Integer;
+    Timestamp: Int64;
+  end;
+
+  TBTNodeProfile = record
+    NodeName: String;
+    ExecutionCount: Integer;
+    SuccessCount, FailureCount, RunningCount: Integer;
+    TotalTimeMS, MinTimeMS, MaxTimeMS, AvgTimeMS: Double;
+  end;
+
+  // Main behavior tree record
+  TBehaviorTree = record
+    Name: String;
+    Root: TBTNodeHandle;
+    Blackboard: TBlackboard;
+    Subtrees: array of PBehaviorTree;
+    ThreadManager: TThreadManager;
+    ParallelEnabled: Boolean;
+    DefaultParallelTimeoutMS: Integer;
+    Lock: TLock;
+    OwnerOfLock: Boolean;
+    OwnerOfBlackboard: Boolean;
+    DebugLevel: EBTDebugLevel;
+    CurrentExecutionDepth: Integer;
+    
+    // Node storage arrays
+    ActionNodes: array of TBTActionNode;
+    SelectorNodes: array of TBTCompositeNode;
+    SequenceNodes: array of TBTCompositeNode;
+    InverterNodes: array of TBTDecoratorNode;
+    CooldownNodes: array of TBTTimerNode;
+    RetryNodes: array of TBTRetryNode;
+    ForceSuccessNodes: array of TBTDecoratorNode;
+    ForceFailureNodes: array of TBTDecoratorNode;
+    BlackboardConditionNodes: array of TBTBlackboardConditionNode;
+    SubtreeNodes: array of TBTSubtreeNode;
+    ParallelSequenceNodes: array of TBTParallelNode;
+    ParallelSelectorNodes: array of TBTParallelNode;
+    ConditionalNodes: array of TBTConditionalNode;
+    RandomSelectorNodes: array of TBTCompositeNode;
+    WeightedSelectorNodes: array of TBTWeightedSelectorNode;
+    TimeoutNodes: array of TBTTimerNode;
+    RepeaterNodes: array of TBTRepeaterNode;
+    ConditionNodes: array of TBTConditionNode;
+    BlackboardSelectorNodes: array of TBTBlackboardSelectorNode;
+    LinkNodes: array of TBTLinkNode;
+    WaitForEventNodes: array of TBTWaitForEventNode;
+    BroadcastEventNodes: array of TBTBroadcastEventNode;
+    EventConditionNodes: array of TBTEventConditionNode;
+    ReactiveSelectorNodes: array of TBTReactiveNode;
+    ReactiveSequenceNodes: array of TBTReactiveNode;
+    DataGathererNodes: array of TBTDataGathererNode;
+    RepeatUntilNodes: array of TBTRepeatUntilNode;
+    DelayNodes: array of TBTDelayNode;
+    StaticConditionNodes: array of TBTStaticConditionNode;
+    ProbabilityNodes: array of TBTProbabilityNode;
+
+    // Error handling and debugging
+    LastError: TBTError;
+    ErrorHistory: array of TBTError;
+    ExecutionTrace: array of TBTExecutionTrace;
+    MaxTraceSize: Integer;
+    InterruptRequested: Boolean;
+    InterruptReason: String;
+  end; 

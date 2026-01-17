@@ -1,0 +1,678 @@
+{$DEFINE WL_BEHAVIORTREE_FEATURES_INCLUDED}
+(*
+## Features
+Behavior tree features including event system and debugging tools.
+
+These features provide specialized functionality for complex behavior trees.
+Use basic blackboard operations for most communication needs.
+*)
+
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+(*
+### CreateWaitForEvent
+```pascal
+function TBehaviorTree.CreateWaitForEvent(Name: String; EventName: String): TBTNodeHandle;
+```
+Creates a node that waits for a specific event.
+
+Example:
+```pascal
+CombatTrigger := Tree.CreateWaitForEvent('WaitForCombat', 'player_entered_combat');
+```
+*)
+function TBehaviorTree.CreateWaitForEvent(Name: String; EventName: String): TBTNodeHandle;
+var
+  Node: ^TBTWaitForEventNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.WaitForEvent, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.EventName := EventName;
+  Node^.IsListening := False;
+  Node^.EventReceived := False;
+  Result.NodeType := EBTNodeType.WaitForEvent;
+end;
+
+(*
+### CreateBroadcastEvent
+```pascal
+function TBehaviorTree.CreateBroadcastEvent(Name: String; EventName: String; Data: Variant): TBTNodeHandle;
+```
+Creates a node that broadcasts an event.
+
+Example:
+```pascal
+HealthBroadcast := Tree.CreateBroadcastEvent('HealthAlert', 'health_changed', CurrentHealth);
+```
+*)
+function TBehaviorTree.CreateBroadcastEvent(Name: String; EventName: String; Data: Variant): TBTNodeHandle;
+var
+  Node: ^TBTBroadcastEventNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.BroadcastEvent, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.EventName := EventName;
+  Node^.EventData := Data;
+  Result.NodeType := EBTNodeType.BroadcastEvent;
+end;
+
+(*
+### CreateEventCondition
+```pascal
+function TBehaviorTree.CreateEventCondition(Name: String; EventName: String; ConsumeEvent: Boolean = False): TBTNodeHandle;
+```
+Creates a condition that checks if an event occurred.
+
+Example:
+```pascal
+EnemySpotted := Tree.CreateEventCondition('CheckEnemySpotted', 'enemy_spotted');
+```
+*)
+function TBehaviorTree.CreateEventCondition(Name: String; EventName: String; ConsumeEvent: Boolean = False): TBTNodeHandle;
+var
+  Node: ^TBTEventConditionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.EventCondition, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.EventName := EventName;
+  Node^.ConsumeEvent := ConsumeEvent;
+  Result.NodeType := EBTNodeType.EventCondition;
+end;
+
+// Internal event node execution methods
+function TBehaviorTree._ExecuteWaitForEvent(Handle: TBTNodeHandle): EBTStatus;
+var
+  EventNode: ^TBTWaitForEventNode;
+begin
+  EventNode := @Self.WaitForEventNodes[Handle.Index];
+  
+  if not EventNode^.IsListening then
+  begin
+    if Self.DebugLevel in [EBTDebugLevel.Normal, EBTDebugLevel.Verbose] then
+      WriteLn(Format('[EVENT] %s is now listening for "%s" event...', [EventNode^.Base.Name, EventNode^.EventName]));
+    EventNode^.IsListening := True;
+    EventNode^.EventReceived := False;
+  end;
+  
+  // Always check if the event has occurred while listening
+  if Self.HasEventOccurred(EventNode^.EventName) then
+  begin
+    if not EventNode^.EventReceived then // To avoid spamming logs
+    begin
+        if Self.DebugLevel in [EBTDebugLevel.Normal, EBTDebugLevel.Verbose] then
+            WriteLn(Format('[EVENT] %s found "%s" event in blackboard!', [EventNode^.Base.Name, EventNode^.EventName]));
+        EventNode^.EventReceived := True;
+        EventNode^.EventData := Self.Blackboard.Get(EventNode^.EventName);
+    end;
+  end;
+  
+  if EventNode^.EventReceived then
+  begin
+    if Self.DebugLevel in [EBTDebugLevel.Normal, EBTDebugLevel.Verbose] then
+      WriteLn(Format('[EVENT] %s received "%s" event! Resuming behavior.', [EventNode^.Base.Name, EventNode^.EventName]));
+    EventNode^.IsListening := False;
+    EventNode^.EventReceived := False;
+    Result := EBTStatus.Success;
+  end
+  else
+  begin
+    Result := EBTStatus.Running;
+  end;
+end;
+
+function TBehaviorTree._ExecuteBroadcastEvent(Handle: TBTNodeHandle): EBTStatus;
+var
+  EventNode: ^TBTBroadcastEventNode;
+begin
+  EventNode := @Self.BroadcastEventNodes[Handle.Index];
+  
+  if Self.DebugLevel in [EBTDebugLevel.Normal, EBTDebugLevel.Verbose] then
+    WriteLn(Format('[EVENT] %s broadcasting "%s" event with data: %s', [EventNode^.Base.Name, EventNode^.EventName, ToStr(EventNode^.EventData)]));
+    
+  Self.BroadcastEvent(EventNode^.EventName, EventNode^.EventData);
+  Result := EBTStatus.Success;
+end;
+
+function TBehaviorTree._ExecuteEventCondition(Handle: TBTNodeHandle): EBTStatus;
+var
+  EventNode: ^TBTEventConditionNode;
+  EventKey: String;
+begin
+  EventNode := @Self.EventConditionNodes[Handle.Index];
+  EventKey := EventNode^.EventName;  
+  
+  if Self.Blackboard.HasKey(EventKey) then
+  begin
+    if EventNode^.ConsumeEvent then
+    begin
+      Self.Blackboard.RemoveKey(EventKey);  
+    end;
+    Result := EBTStatus.Success;
+  end
+  else
+    Result := EBTStatus.Failure;
+end;
+
+// Internal state change notification
+procedure TBehaviorTree._EmitStateChanged();
+begin
+  // Signal that the behavior tree state has changed
+  Self.Blackboard.Put('_bt_state_changed', True);
+  Self.Blackboard.Put('_bt_event_counter', Self.Blackboard.Get('_bt_event_counter', 0) + 1);
+end;
+
+(*
+### TriggerEvent
+```pascal
+procedure TBehaviorTree.TriggerEvent(EventName: String; Data: Variant);
+```
+Triggers an event with data.
+
+Example:
+```pascal
+Tree.TriggerEvent('player_entered_combat', True);
+```
+*)
+procedure TBehaviorTree.TriggerEvent(EventName: String; Data: Variant);
+begin
+  Self.Blackboard.Put(EventName, Data);
+  Self._EmitStateChanged();
+end;
+
+(*
+### TriggerPriorityEvent
+```pascal
+procedure TBehaviorTree.TriggerPriorityEvent(EventName: String; Data: Variant);
+```
+Triggers a priority event that interrupts current behavior.
+
+Example:
+```pascal
+Tree.TriggerPriorityEvent('taking_damage', DamageAmount);
+```
+*)
+procedure TBehaviorTree.TriggerPriorityEvent(EventName: String; Data: Variant);
+begin
+  Self.TriggerEvent(EventName, Data);
+  Self.InterruptRequested := True;
+  Self.InterruptReason := EventName;
+end;
+
+(*
+### ConsumeEvent
+```pascal
+function TBehaviorTree.ConsumeEvent(EventName: String): Variant;
+```
+Retrieves and removes an event.
+
+Example:
+```pascal
+LootData := Tree.ConsumeEvent('loot_available');
+```
+*)
+function TBehaviorTree.ConsumeEvent(EventName: String): Variant;
+begin
+  if Self.Blackboard.HasKey(EventName) then
+  begin
+    Result := Self.Blackboard.Get(EventName);
+    Self.Blackboard.RemoveKey(EventName);
+  end else
+    Result := nil;
+end;
+
+(*
+### BroadcastEvent
+```pascal
+procedure TBehaviorTree.BroadcastEvent(EventName: String; Data: Variant);
+```
+Broadcasts an event (alias for TriggerEvent).
+
+Example:
+```pascal
+Tree.BroadcastEvent('objective_completed', ObjectiveId);
+```
+*)
+procedure TBehaviorTree.BroadcastEvent(EventName: String; Data: Variant);
+begin
+  Self.TriggerEvent(EventName, Data);
+end;
+
+(*
+### HasEventOccurred
+```pascal
+function TBehaviorTree.HasEventOccurred(EventName: String): Boolean;
+```
+Checks if an event occurred without consuming it.
+
+Example:
+```pascal
+if Tree.HasEventOccurred('combat_ended') then
+  WriteLn('Combat ended');
+```
+*)
+function TBehaviorTree.HasEventOccurred(EventName: String): Boolean;
+begin
+  Result := Self.Blackboard.HasKey(EventName);
+end;
+
+// Internal error handling with enhanced context
+procedure TBehaviorTree.SetError(ErrorType: EBTErrorType; Message: String; NodeName: String);
+var
+  FullMessage, EnhancedMessage: String;
+  KeyList: TStringArray;
+  i: Integer;
+begin
+  Self.LastError.ErrorType := ErrorType;
+  Self.LastError.NodeName := NodeName;
+  Self.LastError.Timestamp := Time();
+  
+  EnhancedMessage := Message;
+  
+  case ErrorType of
+    EBTErrorType.BlackboardError:
+      begin
+        EnhancedMessage := Message;
+        KeyList := Self.Blackboard.GetKeys();
+        if Length(KeyList) > 0 then
+        begin
+          EnhancedMessage := EnhancedMessage + '. Available keys: ';
+          for i := 0 to High(KeyList) do
+          begin
+            if i > 0 then EnhancedMessage := EnhancedMessage + ', ';
+            EnhancedMessage := EnhancedMessage + KeyList[i].ToUpper();
+          end;
+        end;
+      end;
+    // Other error types use the message as-is for clean, concise output
+  end;
+  
+  if NodeName <> '' then
+    FullMessage := Format('%s (Node: "%s")', [EnhancedMessage, NodeName])
+  else
+    FullMessage := EnhancedMessage;
+  
+  Self.LastError.Message := FullMessage;
+  
+  if Self.DebugLevel <> EBTDebugLevel.Silent then
+  begin
+    WriteLn(Format('[BT ERROR] %s', [FullMessage]));
+  end;
+  
+  // Store in error history
+  if Length(Self.ErrorHistory) >= 50 then
+  begin
+    Move(Self.ErrorHistory[1], Self.ErrorHistory[0], (Length(Self.ErrorHistory) - 1) * SizeOf(TBTError));
+    Self.ErrorHistory[High(Self.ErrorHistory)] := Self.LastError;
+  end else
+  begin
+    SetLength(Self.ErrorHistory, Length(Self.ErrorHistory) + 1);
+    Self.ErrorHistory[High(Self.ErrorHistory)] := Self.LastError;
+  end;
+end;
+
+(*
+### GetLastError
+```pascal
+function TBehaviorTree.GetLastError(): TBTError;
+```
+Gets the most recent error.
+
+Example:
+```pascal
+Error := Tree.GetLastError();
+```
+*)
+function TBehaviorTree.GetLastError(): TBTError;
+begin
+  Result := Self.LastError;
+end;
+
+(*
+### ClearErrors
+```pascal
+procedure TBehaviorTree.ClearErrors();
+```
+Clears all errors.
+
+Example:
+```pascal
+Tree.ClearErrors();
+```
+*)
+procedure TBehaviorTree.ClearErrors();
+begin
+  Self.LastError.ErrorType := EBTErrorType.None;
+  Self.LastError.Message := '';
+  Self.LastError.NodeName := '';
+  SetLength(Self.ErrorHistory, 0);
+end;
+
+(*
+### HasErrors
+```pascal
+function TBehaviorTree.HasErrors(): Boolean;
+```
+Checks if any errors occurred.
+
+Example:
+```pascal
+if Tree.HasErrors() then
+  HandleErrors();
+```
+*)
+function TBehaviorTree.HasErrors(): Boolean;
+begin
+  Result := Self.LastError.ErrorType <> EBTErrorType.None;
+end;
+
+// Internal execution tracing
+procedure TBehaviorTree._AddTraceEntry(NodePath: String; NodeName: String; Status: EBTStatus; ExecutionTime: Double; Depth: Integer);
+begin
+  if Self.DebugLevel <> EBTDebugLevel.Verbose then Exit;
+  if Length(Self.ExecutionTrace) >= Self.MaxTraceSize then
+  begin
+    Move(Self.ExecutionTrace[1], Self.ExecutionTrace[0], (Length(Self.ExecutionTrace) - 1) * SizeOf(TBTExecutionTrace));
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].NodePath := NodePath;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].NodeName := NodeName;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].Status := Status;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].ExecutionTime := ExecutionTime;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].Depth := Depth;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].Timestamp := Time();
+  end else
+  begin
+    SetLength(Self.ExecutionTrace, Length(Self.ExecutionTrace) + 1);
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].NodePath := NodePath;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].NodeName := NodeName;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].Status := Status;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].ExecutionTime := ExecutionTime;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].Depth := Depth;
+    Self.ExecutionTrace[High(Self.ExecutionTrace)].Timestamp := Time();
+  end;
+end;
+
+(*
+### TBehaviorTree.GetExecutionTrace
+```pascal
+function TBehaviorTree.GetExecutionTrace(): array of TBTExecutionTrace;
+```
+Gets execution trace for debugging (requires verbose debug level).
+
+Example:
+```pascal
+Tree.SetDebugLevel(EBTDebugLevel.Verbose);
+Tree.Tick();
+Trace := Tree.GetExecutionTrace();
+```
+*)
+function TBehaviorTree.GetExecutionTrace(): array of TBTExecutionTrace;
+begin
+  Result := Copy(Self.ExecutionTrace);
+end;
+
+(*
+### TBehaviorTree.ClearTrace
+```pascal
+procedure TBehaviorTree.ClearTrace();
+```
+Clears the execution trace history.
+
+Example:
+```pascal
+Tree.ClearTrace();
+```
+*)
+procedure TBehaviorTree.ClearTrace();
+begin
+  SetLength(Self.ExecutionTrace, 0);
+end;
+
+// Internal node structure printing
+procedure TBehaviorTree._PrintNode(Handle: TBTNodeHandle; Depth: Integer);
+var
+  i: Integer;
+  TypeStr, Name: String;
+  NodeBase: ^TBTNodeBase;
+  Children: PBTNodeHandleArray;
+begin
+  NodeBase := Self._GetNodeBase(Handle);
+  if NodeBase = nil then Exit;
+
+  Name := NodeBase^.Name;
+  TypeStr := ToStr(Handle.NodeType).After('EBTNodeType.').ToUpper();
+
+  if Handle.NodeType = EBTNodeType.Subtree then
+  begin
+    // Special handling for Subtree to print its name
+  end
+  else
+  begin
+    Self.Lock.Enter();
+    try
+      WriteLn(Format('%s%s "%s"', [''.PadLeft(Depth * 2), TypeStr, Name]));
+    finally
+      Self.Lock.Leave();
+    end;
+  end;
+
+  Children := Self._GetNodeChildren(Handle);
+  if Children <> nil then
+    for i := 0 to High(Children^) do
+      Self._PrintNode(Children^[i], Depth + 1);
+end;
+
+(*
+### PrintStructure
+```pascal
+procedure TBehaviorTree.PrintStructure();
+```
+Prints the tree structure for debugging.
+
+Example:
+```pascal
+Tree.PrintStructure();
+```
+*)
+procedure TBehaviorTree.PrintStructure();
+begin
+  Self.Lock.Enter();
+  try
+    WriteLn(Format('--- Tree Structure: %s ---', [Self.Name]));
+    if Self.Root.Index >= 0 then
+      Self._PrintNode(Self.Root, 0);
+    WriteLn(''.PadLeft(30, '-'));
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### ValidateTree
+```pascal
+procedure TBehaviorTree.ValidateTree();
+```
+Validates the tree structure for issues.
+
+Example:
+```pascal
+Tree.ValidateTree();
+```
+*)
+procedure TBehaviorTree.ValidateTree();
+var
+  VisitedSubtrees: array of Integer;
+
+  procedure ValidateHandle(Handle: TBTNodeHandle; NodeName: String);
+  begin
+    if Handle.Index < 0 then
+      raise Format('[BT ERROR] Invalid handle in "%s": Index < 0', [NodeName]);
+    
+    case Handle.NodeType of
+      EBTNodeType.Action: if Handle.Index >= Length(Self.ActionNodes) then raise Format('[BT ERROR] Invalid Action handle in "%s"', [NodeName]);
+      EBTNodeType.Selector: if Handle.Index >= Length(Self.SelectorNodes) then raise Format('[BT ERROR] Invalid Selector handle in "%s"', [NodeName]);
+      EBTNodeType.Sequence: if Handle.Index >= Length(Self.SequenceNodes) then raise Format('[BT ERROR] Invalid Sequence handle in "%s"', [NodeName]);
+      EBTNodeType.Subtree: if Handle.Index >= Length(Self.SubtreeNodes) then raise Format('[BT ERROR] Invalid Subtree handle in "%s"', [NodeName]);
+    end;
+  end;
+
+  procedure ValidateSubtreeCircular(SubtreeIndex: Integer);
+  var
+    i: Integer;
+  begin
+    for i := 0 to High(VisitedSubtrees) do
+      if VisitedSubtrees[i] = SubtreeIndex then
+        raise Format('[BT ERROR] Circular reference detected in subtree %d', [SubtreeIndex]);
+    
+    SetLength(VisitedSubtrees, Length(VisitedSubtrees) + 1);
+    VisitedSubtrees[High(VisitedSubtrees)] := SubtreeIndex;
+  end;
+
+  procedure ValidateComposite(Handle: TBTNodeHandle);
+  var
+    Children: PBTNodeHandleArray;
+  begin
+    Children := Self._GetNodeChildren(Handle);
+    if (Children <> nil) and (Length(Children^) = 0) then
+      raise Format('[BT ERROR] Empty composite "%s" has no children', [Self._GetNodeName(Handle)]);
+  end;
+
+var
+  i: Integer;
+  Handle: TBTNodeHandle;
+begin
+  SetLength(VisitedSubtrees, 0);
+  
+  if Self.Root.Index < 0 then
+    raise '[BT ERROR] No root node set';
+  
+  ValidateHandle(Self.Root, 'Root');
+  
+  for i := 0 to High(Self.SubtreeNodes) do
+  begin
+    if (Self.SubtreeNodes[i].SubtreeIndex >= 0) and (Self.SubtreeNodes[i].SubtreeIndex < Length(Self.Subtrees)) then
+      ValidateSubtreeCircular(Self.SubtreeNodes[i].SubtreeIndex)
+    else if Self.SubtreeNodes[i].SubtreeIndex >= Length(Self.Subtrees) then
+      raise Format('[BT ERROR] Subtree index %d out of bounds', [Self.SubtreeNodes[i].SubtreeIndex]);
+  end;
+  
+  for i := 0 to High(Self.SelectorNodes) do
+  begin
+    Handle.Index := i;
+    Handle.NodeType := EBTNodeType.Selector;
+    ValidateComposite(Handle);
+  end;
+  
+  for i := 0 to High(Self.SequenceNodes) do
+  begin
+    Handle.Index := i;
+    Handle.NodeType := EBTNodeType.Sequence;
+    ValidateComposite(Handle);
+  end;
+end;
+
+(*
+### TBehaviorTree.GenerateProfileReport
+```pascal
+function TBehaviorTree.GenerateProfileReport(): array of TBTNodeProfile;
+```
+Generates a performance report for all nodes (requires verbose debug level).
+
+Example:
+```pascal
+Tree.SetDebugLevel(EBTDebugLevel.Verbose);
+Tree.Tick();
+Report := Tree.GenerateProfileReport();
+```
+*)
+function TBehaviorTree.GenerateProfileReport(): array of TBTNodeProfile;
+type
+  PBTNodeProfile = ^TBTNodeProfile;
+var
+  i, j: Integer;
+  Trace: TBTExecutionTrace;
+  Profile: PBTNodeProfile;
+  Found: Boolean;
+begin
+  if Length(Self.ExecutionTrace) = 0 then
+  begin
+    if Self.DebugLevel <> EBTDebugLevel.Verbose then
+      WriteLn('[BT PROFILE] Profiling is disabled. Use SetDebugLevel(EBTDebugLevel.Verbose) to enable.')
+    else
+      WriteLn('[BT PROFILE] No execution trace available to generate a report.');
+    Exit([]);
+  end;
+  SetLength(Result, 0);
+  for i := 0 to High(Self.ExecutionTrace) do
+  begin
+    Trace := Self.ExecutionTrace[i];
+    Found := False;
+    for j := 0 to High(Result) do
+    begin
+      if Result[j].NodeName = Trace.NodeName then
+      begin
+        Profile := @Result[j];
+        Found := True;
+        Break;
+      end;
+    end;
+    if not Found then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Profile := @Result[High(Result)];
+      Profile^.NodeName := Trace.NodeName;
+      Profile^.MinTimeMS := -1;
+    end;
+    Inc(Profile^.ExecutionCount);
+    Profile^.TotalTimeMS := Profile^.TotalTimeMS + Trace.ExecutionTime;
+    if (Profile^.MinTimeMS = -1) or (Trace.ExecutionTime < Profile^.MinTimeMS) then
+      Profile^.MinTimeMS := Trace.ExecutionTime;
+    if Trace.ExecutionTime > Profile^.MaxTimeMS then
+      Profile^.MaxTimeMS := Trace.ExecutionTime;
+    case Trace.Status of
+      EBTStatus.Success: Inc(Profile^.SuccessCount);
+      EBTStatus.Failure: Inc(Profile^.FailureCount);
+      EBTStatus.Running: Inc(Profile^.RunningCount);
+    end;
+  end;
+  for i := 0 to High(Result) do
+    if Result[i].ExecutionCount > 0 then
+      Result[i].AvgTimeMS := Result[i].TotalTimeMS / Result[i].ExecutionCount;
+end;
+
+(*
+### TBehaviorTree.PrintProfileReport
+```pascal
+procedure TBehaviorTree.PrintProfileReport();
+```
+Prints a formatted performance report to console.
+
+Example:
+```pascal
+Tree.SetDebugLevel(EBTDebugLevel.Verbose);
+Tree.Tick();
+Tree.PrintProfileReport();
+```
+*)
+procedure TBehaviorTree.PrintProfileReport();
+var
+  Report: array of TBTNodeProfile;
+  i: Integer;
+  Profile: TBTNodeProfile;
+begin
+  Report := Self.GenerateProfileReport();
+  if Length(Report) = 0 then
+    Exit;
+  WriteLn('--- Behavior Tree Profile Report ---');
+  WriteLn(Format('%-25s | %-5s | %-5s | %-5s | %-5s | %-10s | %-10s | %-10s',
+    ['Node Name', 'Count', 'OK', 'Fail', 'Run', 'Avg (ms)', 'Min (ms)', 'Max (ms)']));
+  WriteLn(''.PadLeft(95, '-'));
+  for i := 0 to High(Report) do
+  begin
+    Profile := Report[i];
+    WriteLn(Format('%-25s | %-5d | %-5d | %-5d | %-5d | %-10.4f | %-10.4f | %-10.4f',
+      [Profile.NodeName, Profile.ExecutionCount, Profile.SuccessCount, Profile.FailureCount,
+      Profile.RunningCount, Profile.AvgTimeMS, Profile.MinTimeMS, Profile.MaxTimeMS]));
+  end;
+  WriteLn(''.PadLeft(95, '-'));
+end; 

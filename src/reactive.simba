@@ -1,0 +1,289 @@
+(*
+## Reactive
+Reactive nodes for behavior trees.
+
+Reactive nodes monitor blackboard changes and interrupt running children.
+Use these for dynamic behavior that needs to respond to changing conditions.
+*)
+
+{$DEFINE WL_BEHAVIORTREE_REACTIVE_INCLUDED}
+
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+(*
+### TBehaviorTree.CreateReactiveSelector
+```pascal
+function TBehaviorTree.CreateReactiveSelector(Name: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+```
+Creates a reactive selector that interrupts on blackboard changes.
+
+Example:
+```pascal
+ReactiveSelector := MyTree.CreateReactiveSelector('Reactive Combat', [Health, Combat, Heal]);
+ReactiveSelector := MyTree.CreateReactiveSelector('Empty Reactive'); // Empty reactive selector
+```
+*)
+function TBehaviorTree.CreateReactiveSelector(Name: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+var
+  Node: ^TBTReactiveNode;
+  i: Integer;
+begin
+  Node := Self._CreateNode(EBTNodeType.ReactiveSelector, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  Node^.RunningChildIndex := -1;
+  Node^.LastActivityTimestamp := 0;  
+  
+  SetLength(Node^.ConditionCheckMask, Length(Children));
+  SetLength(Node^.LastConditionStates, Length(Children));
+  for i := 0 to High(Children) do
+  begin
+    case Children[i].NodeType of
+        EBTNodeType.Condition, EBTNodeType.BlackboardCondition,
+        EBTNodeType.Selector, EBTNodeType.Sequence,
+        EBTNodeType.ReactiveSelector, EBTNodeType.ReactiveSequence,
+        EBTNodeType.EventCondition:
+            Node^.ConditionCheckMask[i] := True;
+        else
+            Node^.ConditionCheckMask[i] := False;
+    end;
+    Node^.LastConditionStates[i] := EBTStatus.Failure;
+  end;
+  
+  Result.NodeType := EBTNodeType.ReactiveSelector;
+end;
+
+(*
+### TBehaviorTree.CreateReactiveSequence
+```pascal
+function TBehaviorTree.CreateReactiveSequence(Name: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+```
+Creates a reactive sequence that interrupts on blackboard changes.
+
+Example:
+```pascal
+ReactiveSequence := MyTree.CreateReactiveSequence('Reactive Combat', [Check, Approach, Attack]);
+ReactiveSequence := MyTree.CreateReactiveSequence('Empty Reactive Seq'); // Empty reactive sequence
+```
+*)
+function TBehaviorTree.CreateReactiveSequence(Name: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+var
+  Node: ^TBTReactiveNode;
+  i: Integer;
+begin
+  Node := Self._CreateNode(EBTNodeType.ReactiveSequence, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  Node^.RunningChildIndex := -1;
+  Node^.LastActivityTimestamp := 0;  
+  
+  SetLength(Node^.ConditionCheckMask, Length(Children));
+  SetLength(Node^.LastConditionStates, Length(Children));
+  for i := 0 to High(Children) do
+  begin
+    case Children[i].NodeType of
+        EBTNodeType.Condition, EBTNodeType.BlackboardCondition,
+        EBTNodeType.Selector, EBTNodeType.Sequence,
+        EBTNodeType.ReactiveSelector, EBTNodeType.ReactiveSequence,
+        EBTNodeType.EventCondition:
+            Node^.ConditionCheckMask[i] := True;
+        else
+            Node^.ConditionCheckMask[i] := False;
+    end;
+    Node^.LastConditionStates[i] := EBTStatus.Success;  
+  end;
+  
+  Result.NodeType := EBTNodeType.ReactiveSequence;
+end;
+
+(*
+### TBehaviorTree.CreateDataGatherer
+```pascal
+function TBehaviorTree.CreateDataGatherer(Name: String; BlackboardKey: String; GatherFunc: TBTAction; UpdateIntervalMS: Integer = 1000): TBTNodeHandle;
+```
+Creates a data gatherer that continuously updates blackboard.
+
+Example:
+```pascal
+Gatherer := MyTree.CreateDataGatherer('Enemy Distance', 'EnemyDistance', @GetEnemyDistance, 500);
+```
+*)
+function TBehaviorTree.CreateDataGatherer(Name: String; BlackboardKey: String; GatherFunc: TBTAction; UpdateIntervalMS: Integer = 1000): TBTNodeHandle;
+var
+  Node: ^TBTDataGathererNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.DataGatherer, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.BlackboardKey := BlackboardKey;
+  Node^.GatherFunction := @GatherFunc;
+  Node^.UpdateInterval := UpdateIntervalMS;
+  Node^.LastUpdateTime := 0;
+  Node^.ContinuousUpdate := True;
+  
+  Result.NodeType := EBTNodeType.DataGatherer;
+end;
+
+(*
+### TBehaviorTree.CreateDataGatherer
+```pascal
+function TBehaviorTree.CreateDataGatherer(Name: String; BlackboardKey: String; GatherMethod: TBTActionMethod; UpdateIntervalMS: Integer = 1000): TBTNodeHandle;
+```
+Creates a data gatherer using a method.
+
+Example:
+```pascal
+Gatherer := MyTree.CreateDataGatherer('Health', 'PlayerHealth', @Self.GetPlayerHealth, 250);
+```
+*)
+function TBehaviorTree.CreateDataGatherer(Name: String; BlackboardKey: String; GatherMethod: TBTActionMethod; UpdateIntervalMS: Integer = 1000): TBTNodeHandle; overload;
+var
+  Node: ^TBTDataGathererNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.DataGatherer, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.BlackboardKey := BlackboardKey;
+  Node^.GatherMethod := @GatherMethod;
+  Node^.UpdateInterval := UpdateIntervalMS;
+  Node^.LastUpdateTime := 0;
+  Node^.ContinuousUpdate := True;
+  
+  Result.NodeType := EBTNodeType.DataGatherer;
+end;
+
+// Executes reactive composite nodes with blackboard change interruption
+function TBehaviorTree._ExecuteReactiveComposite(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  ReactiveNode: ^TBTReactiveNode;
+  i, StartIndex: Integer;
+  ChildStatus: EBTStatus;
+  ActivityChanges: array of TBlackboardChange;
+  MustRestart: Boolean;
+  RelevantChanges: Integer;
+  LastTimestamp, CurrentTime: Double;  
+begin
+  if Handle.NodeType = EBTNodeType.ReactiveSelector then
+    ReactiveNode := @Self.ReactiveSelectorNodes[Handle.Index]
+  else
+    ReactiveNode := @Self.ReactiveSequenceNodes[Handle.Index];
+
+  if Length(ReactiveNode^.Children) = 0 then
+  begin
+    if Handle.NodeType = EBTNodeType.ReactiveSelector then Exit(EBTStatus.Failure) else Exit(EBTStatus.Success);
+  end;
+
+  LastTimestamp := ReactiveNode^.LastActivityTimestamp;
+  CurrentTime := PerformanceTime();
+  
+  ActivityChanges := Self.Blackboard.GetActivitySince(LastTimestamp);
+  RelevantChanges := 0;
+  for i := 0 to High(ActivityChanges) do
+    if ActivityChanges[i].ChangeType <> EBBChangeType.Read then
+      Inc(RelevantChanges);
+
+  if Self.DebugLevel >= EBTDebugLevel.Verbose then
+    WriteLn(Format('[REACTIVE] %s: LastTimestamp=%.6f, CurrentTime=%.6f, Found %d total activities, %d relevant changes, RunningChildIndex=%d', 
+      [ReactiveNode^.Base.Name, LastTimestamp, CurrentTime, Length(ActivityChanges), RelevantChanges, ReactiveNode^.RunningChildIndex]));
+
+  MustRestart := (ReactiveNode^.RunningChildIndex > -1) and (RelevantChanges > 0);
+  if MustRestart then
+  begin
+    if Self.DebugLevel >= EBTDebugLevel.Verbose then
+      WriteLn(Format('[REACTIVE] %s: Interrupting running child %d due to blackboard changes', 
+        [ReactiveNode^.Base.Name, ReactiveNode^.RunningChildIndex]));
+    ReactiveNode^.RunningChildIndex := -1;
+  end;
+
+  // Update timestamp after checking activities but before executing children
+  ReactiveNode^.LastActivityTimestamp := CurrentTime;
+
+  // If we weren't interrupted, resume from the running child. Otherwise, start at 0.
+  StartIndex := 0;
+  if ReactiveNode^.RunningChildIndex > -1 then
+    StartIndex := ReactiveNode^.RunningChildIndex;
+    
+  if Handle.NodeType = EBTNodeType.ReactiveSelector then
+  begin
+    for i := StartIndex to High(ReactiveNode^.Children) do
+    begin
+      ChildStatus := Self._ExecuteNode(ReactiveNode^.Children[i], Depth + 1);
+      if ChildStatus <> EBTStatus.Failure then
+      begin
+        if ChildStatus = EBTStatus.Running then ReactiveNode^.RunningChildIndex := i else ReactiveNode^.RunningChildIndex := -1;
+        Exit(ChildStatus);
+      end;
+    end;
+    ReactiveNode^.RunningChildIndex := -1;
+    Result := EBTStatus.Failure;
+  end
+  else // ReactiveSequence
+  begin
+    for i := StartIndex to High(ReactiveNode^.Children) do
+    begin
+      ChildStatus := Self._ExecuteNode(ReactiveNode^.Children[i], Depth + 1);
+      if ChildStatus <> EBTStatus.Success then
+      begin
+        if ChildStatus = EBTStatus.Running then ReactiveNode^.RunningChildIndex := i else ReactiveNode^.RunningChildIndex := -1;
+        Exit(ChildStatus);
+      end;
+    end;
+    ReactiveNode^.RunningChildIndex := -1;
+    Result := EBTStatus.Success;
+  end;
+end;
+
+// Executes data gatherer nodes with timed updates
+function TBehaviorTree._ExecuteDataGatherer(Handle: TBTNodeHandle): EBTStatus;
+var
+  DataNode: ^TBTDataGathererNode;
+  CurrentTime: Double;  
+  GatherResult: EBTStatus;
+  OldValue, NewValue: Variant;
+  ShouldUpdate: Boolean;
+begin
+  DataNode := @Self.DataGathererNodes[Handle.Index];
+  CurrentTime := PerformanceTime();
+  
+  // Check if we should update based on time since last actual update
+  if DataNode^.LastUpdateTime = 0 then
+    ShouldUpdate := True  // First execution - always update
+  else
+    ShouldUpdate := (CurrentTime - DataNode^.LastUpdateTime) >= (DataNode^.UpdateInterval / 1000.0);
+  
+  if ShouldUpdate then
+  begin
+    OldValue := Self.Blackboard.Get(DataNode^.BlackboardKey);
+    if Assigned(@DataNode^.GatherFunction) then
+      GatherResult := DataNode^.GatherFunction()
+    else if Assigned(@DataNode^.GatherMethod) then
+      GatherResult := DataNode^.GatherMethod()
+    else
+    begin
+      Self.SetError(EBTErrorType.InvalidNode, 'Data gatherer has no assigned function', DataNode^.Base.Name);
+      Exit(EBTStatus.Failure);
+    end;
+    if GatherResult = EBTStatus.Failure then
+    begin
+      if Self.DebugLevel >= EBTDebugLevel.Verbose then
+        WriteLn(Format('[DATA] Failed to gather data for "%s"', [DataNode^.BlackboardKey]));
+      Exit(EBTStatus.Failure);
+    end;
+    
+    // Update timestamp AFTER successful gather function call
+    DataNode^.LastUpdateTime := CurrentTime;
+    
+    NewValue := Self.Blackboard.Get(DataNode^.BlackboardKey);
+    if Self.DebugLevel >= EBTDebugLevel.Verbose then
+    begin
+      if OldValue <> NewValue then
+        WriteLn(Format('[DATA] Updated "%s": %s -> %s', [DataNode^.BlackboardKey, ToStr(OldValue), ToStr(NewValue)]))
+      else
+        WriteLn(Format('[DATA] Refreshed "%s": %s', [DataNode^.BlackboardKey, ToStr(NewValue)]));
+    end;
+  end;
+  if DataNode^.ContinuousUpdate then
+    Result := EBTStatus.Running
+  else
+    Result := EBTStatus.Success;
+end; 

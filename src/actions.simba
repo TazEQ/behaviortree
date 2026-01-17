@@ -1,0 +1,177 @@
+(*
+## Actions
+Action and condition nodes for behavior trees.
+
+Actions execute functions and return success/failure/running.
+Conditions evaluate boolean expressions and return success/failure.
+Blackboard conditions compare stored values for data-driven behavior.
+*)
+
+{$DEFINE WL_BEHAVIORTREE_ACTIONS_INCLUDED}
+
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+(*
+### TBehaviorTree.CreateAction
+```pascal
+function TBehaviorTree.CreateAction(Name: String; ActionFunc: TBTAction): TBTNodeHandle;
+```
+Creates an action node that executes a function.
+
+Example:
+```pascal
+ActionNode := MyTree.CreateAction('Attack', @DoAttack);
+```
+*)
+function TBehaviorTree.CreateAction(Name: String; ActionFunc: TBTAction): TBTNodeHandle;
+var
+  Node: ^TBTActionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Action, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Action := @ActionFunc;
+  Result.NodeType := EBTNodeType.Action;
+end;
+
+(*
+### TBehaviorTree.CreateAction
+```pascal
+function TBehaviorTree.CreateAction(Name: String; ActionMethod: TBTActionMethod): TBTNodeHandle;
+```
+Creates an action node that executes a method.
+
+Example:
+```pascal
+ActionNode := MyTree.CreateAction('Attack', @Self.DoAttack);
+```
+*)
+function TBehaviorTree.CreateAction(Name: String; ActionMethod: TBTActionMethod): TBTNodeHandle; overload;
+var
+  Node: ^TBTActionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Action, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.ActionMethod := @ActionMethod;
+  Result.NodeType := EBTNodeType.Action;
+end;
+
+(*
+### TBehaviorTree.CreateCondition
+```pascal
+function TBehaviorTree.CreateCondition(Name: String; ConditionFunc: TBTCondition): TBTNodeHandle;
+```
+Creates a condition node that evaluates a function.
+
+Example:
+```pascal
+ConditionNode := MyTree.CreateCondition('Enemy Nearby', @IsEnemyNearby);
+```
+*)
+function TBehaviorTree.CreateCondition(Name: String; ConditionFunc: TBTCondition): TBTNodeHandle;
+var
+  Node: ^TBTConditionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Condition, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Condition := @ConditionFunc;
+  Result.NodeType := EBTNodeType.Condition;
+end;
+
+(*
+### TBehaviorTree.CreateCondition
+```pascal
+function TBehaviorTree.CreateCondition(Name: String; ConditionMethod: TBTConditionMethod): TBTNodeHandle;
+```
+Creates a condition node that evaluates a method.
+
+Example:
+```pascal
+ConditionNode := MyTree.CreateCondition('Health Low', @Self.IsHealthLow);
+```
+*)
+function TBehaviorTree.CreateCondition(Name: String; ConditionMethod: TBTConditionMethod): TBTNodeHandle; overload;
+var
+  Node: ^TBTConditionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Condition, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.ConditionMethod := @ConditionMethod;
+  Result.NodeType := EBTNodeType.Condition;
+end;
+
+(*
+### TBehaviorTree.CreateBlackboardCondition
+```pascal
+function TBehaviorTree.CreateBlackboardCondition(Name: String; Key: String; AOperator: EBBOperator; Value: Variant): TBTNodeHandle;
+```
+Creates a condition that compares a blackboard value.
+
+Example:
+```pascal
+// Check if health > 50
+HealthCheck := MyTree.CreateBlackboardCondition('Health Check', 'Health', EBBOperator.GreaterThan, 50);
+```
+*)
+function TBehaviorTree.CreateBlackboardCondition(Name: String; Key: String; AOperator: EBBOperator; Value: Variant): TBTNodeHandle;
+var
+  Node: ^TBTBlackboardConditionNode;
+  KeyCheck: String;
+begin
+  KeyCheck := Self.Blackboard._CheckKey(Key);
+  if KeyCheck <> '' then
+    WriteLn(Format('[BT WARNING] BlackboardCondition "%s": %s', [Name, KeyCheck]));
+  
+  Node := Self._CreateNode(EBTNodeType.BlackboardCondition, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.BlackboardKey := Key;
+  Node^.BlackboardOperator := AOperator;
+  Node^.CompareValue := Value;
+  Result.NodeType := EBTNodeType.BlackboardCondition;
+end;
+
+// Executes an action node and returns its status
+function TBehaviorTree._ExecuteAction(Handle: TBTNodeHandle): EBTStatus;
+var
+  ActionNode: ^TBTActionNode;
+begin
+  ActionNode := @Self.ActionNodes[Handle.Index];
+  if not Assigned(@ActionNode^.Action) and not Assigned(@ActionNode^.ActionMethod) then
+  begin
+    Self.SetError(EBTErrorType.InvalidNode, 'Action node has no assigned function', ActionNode^.Base.Name);
+    Exit(EBTStatus.Failure);
+  end;
+  if Assigned(@ActionNode^.Action) then
+    Result := ActionNode^.Action()
+  else
+    Result := ActionNode^.ActionMethod();
+end;
+
+// Executes a condition node and returns success/failure based on condition result
+function TBehaviorTree._ExecuteCondition(Handle: TBTNodeHandle): EBTStatus;
+var
+  CondNode: ^TBTConditionNode;
+begin
+  CondNode := @Self.ConditionNodes[Handle.Index];
+  if Assigned(@CondNode^.Condition) then
+  begin
+    if CondNode^.Condition() then Result := EBTStatus.Success else Result := EBTStatus.Failure;
+  end else if Assigned(@CondNode^.ConditionMethod) then
+  begin
+    if CondNode^.ConditionMethod() then Result := EBTStatus.Success else Result := EBTStatus.Failure;
+  end else
+    Result := EBTStatus.Failure;
+end;
+
+// Executes a blackboard condition node by comparing blackboard value with stored value
+function TBehaviorTree._ExecuteBlackboardCondition(Handle: TBTNodeHandle): EBTStatus;
+var
+  BBNode: ^TBTBlackboardConditionNode;
+begin
+  BBNode := @Self.BlackboardConditionNodes[Handle.Index];
+  if Self.Blackboard.Compare(BBNode^.BlackboardKey, BBNode^.BlackboardOperator, BBNode^.CompareValue) then
+    Result := EBTStatus.Success
+  else
+    Result := EBTStatus.Failure;
+end; 

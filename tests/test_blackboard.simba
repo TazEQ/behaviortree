@@ -1,0 +1,165 @@
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+function _BlackboardTestAction(): EBTStatus;
+begin
+  Result := EBTStatus.Success;
+end;
+
+procedure Test_Blackboard_BasicTypes(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  IntVal: Integer;
+  BoolVal: Boolean;
+  StrVal: String;
+  FloatVal: Single;
+begin
+  tree.Setup('BasicTypesTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Blackboard.Put('health', 100);
+  IntVal := tree.Blackboard.Get('health');
+  _Assert(IntVal = 100, 'BB Integer storage/retrieval');
+
+  tree.Blackboard.Put('alive', True);
+  BoolVal := tree.Blackboard.Get('alive');
+  _Assert(BoolVal = True, 'BB Boolean storage/retrieval');
+
+  tree.Blackboard.Put('name', 'Player');
+  StrVal := tree.Blackboard.Get('name');
+  _Assert(StrVal = 'Player', 'BB String storage/retrieval');
+
+  tree.Blackboard.Put('speed', 5.5);
+  FloatVal := tree.Blackboard.Get('speed');
+  _Assert(Abs(FloatVal - 5.5) < 0.01, 'BB Float storage/retrieval');
+
+  IntVal := tree.Blackboard.Get('nonexistent', 42);
+  _Assert(IntVal = 42, 'BB Default value handling');
+
+  tree.Free();
+end;
+
+procedure Test_Blackboard_Comparisons(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+begin
+  tree.Setup('ComparisonsTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Blackboard.Put('health', 100);
+  tree.Blackboard.Put('speed', 5.5);
+  tree.Blackboard.Put('alive', True);
+  tree.Blackboard.Put('name', 'Hero');
+
+  _Assert(tree.Blackboard.Compare('health', EBBOperator.Equal, 100), 'BB Compare Equal');
+  _Assert(tree.Blackboard.Compare('health', EBBOperator.GreaterThan, 50), 'BB Compare GreaterThan');
+  _Assert(tree.Blackboard.Compare('health', EBBOperator.LessThan, 150), 'BB Compare LessThan');
+  _Assert(tree.Blackboard.Compare('health', EBBOperator.GreaterThanOrEqual, 100), 'BB Compare GreaterOrEqual');
+  _Assert(tree.Blackboard.Compare('health', EBBOperator.LessThanOrEqual, 100), 'BB Compare LessOrEqual');
+  _Assert(tree.Blackboard.Compare('health', EBBOperator.NotEqual, 50), 'BB Compare NotEqual');
+  
+  _Assert(tree.Blackboard.Compare('speed', EBBOperator.GreaterThan, 5.0), 'BB Compare Float GT');
+  _Assert(tree.Blackboard.Compare('speed', EBBOperator.LessThan, 6.0), 'BB Compare Float LT');
+  
+  _Assert(tree.Blackboard.Compare('alive', EBBOperator.Equal, True), 'BB Compare Boolean Equal');
+  _Assert(tree.Blackboard.Compare('alive', EBBOperator.NotEqual, False), 'BB Compare Boolean NotEqual');
+  
+  _Assert(tree.Blackboard.Compare('name', EBBOperator.Equal, 'Hero'), 'BB Compare String Equal');
+  _Assert(tree.Blackboard.Compare('name', EBBOperator.NotEqual, 'Villain'), 'BB Compare String NotEqual');
+  
+  _Assert(not tree.Blackboard.Compare('nonexistent', EBBOperator.Equal, 100), 'BB Compare nonexistent key');
+
+  tree.Free();
+end;
+
+procedure Test_Blackboard_KeyManagement(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  Keys: TStringArray;
+begin
+  tree.Setup('KeyManagementTest');
+  tree.SetDebugLevel(dLevel);
+
+  _Assert(not tree.Blackboard.HasKey('test_key'), 'BB Key should not exist initially');
+
+  tree.Blackboard.Put('test_key', 123);
+  _Assert(tree.Blackboard.HasKey('test_key'), 'BB Key should exist after Put');
+
+  _Assert(tree.Blackboard.RemoveKey('test_key'), 'BB RemoveKey should return true for existing key');
+  _Assert(not tree.Blackboard.HasKey('test_key'), 'BB Key should not exist after removal');
+  _Assert(not tree.Blackboard.RemoveKey('test_key'), 'BB RemoveKey should return false for non-existent key');
+
+  tree.Blackboard.Put('key1', 1);
+  tree.Blackboard.Put('key2', 2);
+  tree.Blackboard.Put('key3', 3);
+
+  _Assert(tree.Blackboard.Count() = 3, 'BB Count should be 3');
+
+  Keys := tree.Blackboard.GetKeys();
+  _Assert(Length(Keys) = 3, 'BB GetKeys should return 3 keys');
+
+  tree.Blackboard.Clear();
+  _Assert(tree.Blackboard.Count() = 0, 'BB Count should be 0 after clear');
+  _Assert(Length(tree.Blackboard.GetKeys()) = 0, 'BB GetKeys should return empty array after clear');
+
+  tree.Free();
+end;
+
+procedure Test_Blackboard_ConditionsAndManagement(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('ConditionsTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Blackboard.Put('test_value', 100);
+  tree.Root := tree.CreateSequence('ConditionalSeq', [
+    tree.CreateBlackboardCondition('Check', 'test_value', EBBOperator.Equal, 100),
+    tree.CreateAction('Action', @_BlackboardTestAction)
+  ]);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'BB Condition should evaluate to success');
+
+  tree.Blackboard.Put('test_value', 50);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'BB Condition should fail when condition is false');
+
+  tree.Free();
+end;
+
+procedure Test_Blackboard_Watch(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+begin
+  tree.Setup('WatchTest');
+  tree.SetDebugLevel(dLevel);
+
+  _Assert(not tree.Blackboard._IsKeyWatched('test_key'), 'BB Key should not be watched initially');
+
+  tree.Blackboard.Watch('test_key');
+  _Assert(tree.Blackboard._IsKeyWatched('test_key'), 'BB Key should be watched after Watch()');
+
+  tree.Blackboard.Unwatch('test_key');
+  _Assert(not tree.Blackboard._IsKeyWatched('test_key'), 'BB Key should not be watched after Unwatch()');
+
+  tree.Blackboard.Watch('key1');
+  tree.Blackboard.Watch('key2');
+  _Assert(tree.Blackboard._IsKeyWatched('key1'), 'BB Multiple watches - key1');
+  _Assert(tree.Blackboard._IsKeyWatched('key2'), 'BB Multiple watches - key2');
+  _Assert(not tree.Blackboard._IsKeyWatched('key3'), 'BB Multiple watches - key3 not watched');
+
+  tree.Free();
+end;
+
+procedure RunBlackboardTests(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+begin
+  WriteLn('Running Blackboard Tests...');
+  Test_Blackboard_BasicTypes(dLevel);
+  Test_Blackboard_Comparisons(dLevel);
+  Test_Blackboard_KeyManagement(dLevel);
+  Test_Blackboard_ConditionsAndManagement(dLevel);
+  Test_Blackboard_Watch(dLevel);
+  WriteLn('...Blackboard Tests Passed.');
+end;

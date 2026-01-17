@@ -1,0 +1,116 @@
+{$INCLUDE_ONCE WaspLib/osrs.simba}
+{$I ../behaviortree.simba}
+// By TazE - Behavior Tree Example: Ultracompost Maker
+const
+  MAX_RUNTIME_MINUTES = 120 * ONE_MINUTE;
+
+type
+  TBot = record
+    Recipe: record Primary, Secondary, Product: TRSBankItem; end;
+    Tree: TBehaviorTree;
+  end;
+
+function TBot.HasItems(): Boolean;
+begin
+  Result := Inventory.Open() and
+            Inventory.Items.ContainsAll([Self.Recipe.Primary.Item, Self.Recipe.Secondary.Item]);
+end;
+
+function TBot.DoMake(): EBTStatus;
+begin
+  // Still making from previous tick
+  if XPBar.WaitXP(1800) then
+    Exit(EBTStatus.Running);
+
+  if not Inventory.Combine(Self.Recipe.Primary.Item, Self.Recipe.Secondary.Item) then
+    Exit(EBTStatus.Failure);
+
+  if not Make.WaitOpen(3000) then
+    Exit(EBTStatus.Failure);
+
+  if not Make.Select(Self.Recipe.Product.Item, QUANTITY_ALL, 1.0) then
+    Exit(EBTStatus.Failure);
+
+  Result := EBTStatus.Running;
+end;
+
+function TBot.OpenBank(): EBTStatus;
+begin
+  if Bank.Open() then Result := EBTStatus.Success;
+end;
+
+function TBot.DepositProduct(): EBTStatus;
+begin
+  if not Bank.IsOpen() then
+    Exit(EBTStatus.Failure);
+
+  if not Inventory.Items.Contains(Self.Recipe.Product.Item) then
+    Exit(EBTStatus.Success);
+
+  if Bank.DepositDifferent([Self.Recipe.Primary.Item, Self.Recipe.Secondary.Item], True) then
+    Result := EBTStatus.Success;
+
+  Sleep(300, 600);
+end;
+
+function TBot.WithdrawItems(): EBTStatus;
+begin
+  if not Bank.IsOpen() then
+    Exit(EBTStatus.Failure);
+
+  if not Inventory.Items.Contains(Self.Recipe.Primary.Item) then
+    if not Bank.Withdraw(Self.Recipe.Primary, True) then
+      Exit(EBTStatus.Failure);
+
+  if not Inventory.Items.Contains(Self.Recipe.Secondary.Item) then
+    if not Bank.Withdraw(Self.Recipe.Secondary, True) then
+      Exit(EBTStatus.Failure);
+  if SleepUntil(Inventory.Items.ContainsAll([Self.Recipe.Primary.Item, Self.Recipe.Secondary.Item]), 50, 2000) then
+    Result := EBTStatus.Success;
+end;
+
+function TBot.CloseBank(): EBTStatus;
+begin
+  if not Bank.IsOpen() or Bank.Close() then Exit(EBTStatus.Success);
+end;
+
+procedure TBot.Init();
+begin
+  Map.Setup([ERSChunk.VARROCK]);
+  Self.Recipe.Primary := new TRSBankItem('Volcanic ash', -1);
+  Self.Recipe.Secondary := new TRSBankItem('Supercompost', 27);
+  Self.Recipe.Product := new TRSBankItem('Ultracompost', -1);
+  ItemFinder.Similarity := 0.999999;
+
+  Self.Tree.Setup('Ultracompost Maker');
+  Self.Tree.SetDebugLevel(EBTDebugLevel.Normal);
+  // Selector tries each branch until one succeeds
+  Self.Tree.Root := Self.Tree.CreateSelector('Main', [
+
+    Self.Tree.CreateSequence('Make', [
+      Self.Tree.CreateCondition('Have Items?', @Self.HasItems),
+      Self.Tree.CreateAction('Make Product', @Self.DoMake)
+    ]),
+
+    Self.Tree.CreateSequence('Bank', [
+      Self.Tree.CreateAction('Open Bank', @Self.OpenBank),
+      Self.Tree.CreateAction('Deposit Products', @Self.DepositProduct),
+      Self.Tree.CreateAction('Withdraw Items', @Self.WithdrawItems),
+      Self.Tree.CreateAction('Close Bank', @Self.CloseBank)
+    ])
+  ]);
+
+  Self.Tree.PrintStructure();
+  AddOnTerminate(@Self.Tree.Free);
+end;
+
+var
+  Bot: TBot;
+begin
+  Bot.Init();
+  try while not ((GetTimeRunning() >= MAX_RUNTIME_MINUTES) or Bank.Depleted) do
+    Bot.Tree.Tick();
+  except
+    WriteLn(GetExceptionMessage);
+  end;
+end.

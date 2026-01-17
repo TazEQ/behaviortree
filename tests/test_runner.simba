@@ -1,0 +1,33 @@
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+// Change to EBTDebugLevel.Verbose for manual testing
+const
+  TEST_DEBUG_LEVEL: EBTDebugLevel = EBTDebugLevel.Silent;
+
+{$INCLUDE_ONCE test_blackboard.simba}
+{$INCLUDE_ONCE test_node_execution.simba}
+{$INCLUDE_ONCE test_advanced_features.simba}
+{$INCLUDE_ONCE test_tree_management.simba}
+{$INCLUDE_ONCE test_error_handling.simba}
+{$INCLUDE_ONCE test_utilities.simba}
+
+procedure RunAllTests;
+begin
+  WriteLn('--- Starting Behavior Tree Test Suite ---');
+
+  RunBlackboardTests(TEST_DEBUG_LEVEL);
+  RunNodeExecutionTests(TEST_DEBUG_LEVEL);
+  RunAdvancedFeaturesTests(TEST_DEBUG_LEVEL);
+  RunTreeManagementTests(TEST_DEBUG_LEVEL);
+  RunErrorHandlingTests(TEST_DEBUG_LEVEL);
+  RunUtilitiesTests(TEST_DEBUG_LEVEL);
+
+  WriteLn(' ALL TESTS PASSED! ');
+end;
+
+begin
+  ClearSimbaOutput();
+  RunAllTests();
+end.

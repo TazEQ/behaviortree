@@ -1,0 +1,346 @@
+(*
+## Utilities
+Utility nodes for behavior trees.
+
+Repeat loops, delays, static results, and probability-based decisions.
+*)
+
+{$DEFINE WL_BEHAVIORTREE_UTILITIES_INCLUDED}
+
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+(*
+### TBehaviorTree.CreateRepeatUntilSuccess
+```pascal
+function TBehaviorTree.CreateRepeatUntilSuccess(Name: String; Child: TBTNodeHandle; MaxTries: Integer = -1): TBTNodeHandle;
+```
+Repeats a child until it succeeds. MaxTries limits the number of attempts (-1 = unlimited).
+
+Examples:
+```pascal
+// Retry opening a door up to 3 times
+RetryAction := MyTree.CreateRepeatUntilSuccess('Retry Open Door', OpenDoorAction, 3);
+
+// Retry indefinitely until success
+RetryAction := MyTree.CreateRepeatUntilSuccess('Retry Open Door', OpenDoorAction);
+
+// Fail immediately (useful for testing)
+RetryAction := MyTree.CreateRepeatUntilSuccess('Retry Open Door', OpenDoorAction, 0);
+```
+*)
+function TBehaviorTree.CreateRepeatUntilSuccess(Name: String; Child: TBTNodeHandle; MaxTries: Integer = -1): TBTNodeHandle;
+var
+  Node: ^TBTRepeatUntilNode;
+begin
+  // Validate MaxTries parameter
+  if MaxTries < -1 then
+    MaxTries := -1;
+  
+  Node := Self._CreateNode(EBTNodeType.RepeatUntilSuccess, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.RepeatUntilSuccess := True;
+  Node^.MaxTries := MaxTries;
+  Node^.CurrentTries := 0;
+  Result.NodeType := EBTNodeType.RepeatUntilSuccess;
+end;
+
+(*
+### TBehaviorTree.CreateRepeatUntilFailure
+```pascal
+function TBehaviorTree.CreateRepeatUntilFailure(Name: String; Child: TBTNodeHandle; MaxTries: Integer = -1): TBTNodeHandle;
+```
+Repeats a child until it fails. MaxTries limits the number of attempts (-1 = unlimited).
+
+Examples:
+```pascal
+// Patrol until interrupted (up to 10 times)
+ContinuousPatrol := MyTree.CreateRepeatUntilFailure('Continuous Patrol', PatrolAction, 10);
+
+// Patrol indefinitely until failure
+ContinuousPatrol := MyTree.CreateRepeatUntilFailure('Continuous Patrol', PatrolAction);
+
+// Stop immediately (useful for testing)
+ContinuousPatrol := MyTree.CreateRepeatUntilFailure('Continuous Patrol', PatrolAction, 0);
+```
+*)
+function TBehaviorTree.CreateRepeatUntilFailure(Name: String; Child: TBTNodeHandle; MaxTries: Integer = -1): TBTNodeHandle;
+var
+  Node: ^TBTRepeatUntilNode;
+begin
+  // Validate MaxTries parameter
+  if MaxTries < -1 then
+    MaxTries := -1;
+  
+  Node := Self._CreateNode(EBTNodeType.RepeatUntilFailure, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Child := Child;
+  Node^.RepeatUntilSuccess := False;
+  Node^.MaxTries := MaxTries;
+  Node^.CurrentTries := 0;
+  Result.NodeType := EBTNodeType.RepeatUntilFailure;
+end;
+
+(*
+### TBehaviorTree.CreateDelay
+```pascal
+function TBehaviorTree.CreateDelay(Name: String; DelayMS: Integer): TBTNodeHandle;
+```
+Creates a delay that waits for a specified time.
+
+Example:
+```pascal
+Wait := MyTree.CreateDelay('Wait 2 Seconds', 2000);
+```
+*)
+function TBehaviorTree.CreateDelay(Name: String; DelayMS: Integer): TBTNodeHandle;
+var
+  Node: ^TBTDelayNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Delay, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.DelayMS := DelayMS;
+  Node^.StartTime := 0;
+  Result.NodeType := EBTNodeType.Delay;
+end;
+
+(*
+### TBehaviorTree.CreateSuccess
+```pascal
+function TBehaviorTree.CreateSuccess(Name: String): TBTNodeHandle;
+```
+Creates a node that always succeeds.
+
+Example:
+```pascal
+Fallback := MyTree.CreateSuccess('Always Succeed');
+```
+*)
+function TBehaviorTree.CreateSuccess(Name: String): TBTNodeHandle;
+var
+  Node: ^TBTStaticConditionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Success, Result.Index);
+  Node^.Base.Name := Name;
+  Result.NodeType := EBTNodeType.Success;
+end;
+
+(*
+### TBehaviorTree.CreateFailure
+```pascal
+function TBehaviorTree.CreateFailure(Name: String): TBTNodeHandle;
+```
+Creates a node that always fails.
+
+Example:
+```pascal
+BlockedAction := MyTree.CreateFailure('Blocked Action');
+```
+*)
+function TBehaviorTree.CreateFailure(Name: String): TBTNodeHandle;
+var
+  Node: ^TBTStaticConditionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Failure, Result.Index);
+  Node^.Base.Name := Name;
+  Result.NodeType := EBTNodeType.Failure;
+end;
+
+(*
+### TBehaviorTree.CreateRunning
+```pascal
+function TBehaviorTree.CreateRunning(Name: String): TBTNodeHandle;
+```
+Creates a node that always returns running.
+
+Example:
+```pascal
+LongTask := MyTree.CreateRunning('Long Running Task');
+```
+*)
+function TBehaviorTree.CreateRunning(Name: String): TBTNodeHandle;
+var
+  Node: ^TBTStaticConditionNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Running, Result.Index);
+  Node^.Base.Name := Name;
+  Result.NodeType := EBTNodeType.Running;
+end;
+
+(*
+### TBehaviorTree.CreateProbability
+```pascal
+function TBehaviorTree.CreateProbability(Name: String; SuccessChance: Single): TBTNodeHandle;
+```
+Creates a node that succeeds based on random chance.
+
+Example:
+```pascal
+// 30% chance of success
+CritChance := MyTree.CreateProbability('Critical Hit', 0.3);
+```
+*)
+function TBehaviorTree.CreateProbability(Name: String; SuccessChance: Single): TBTNodeHandle;
+var
+  Node: ^TBTProbabilityNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Probability, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.SuccessChance := SuccessChance;
+  Result.NodeType := EBTNodeType.Probability;
+end;
+
+// Executes repeat until nodes - continues until target condition is met
+function TBehaviorTree._ExecuteRepeatUntil(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  RepeatNode: ^TBTRepeatUntilNode;
+  ChildStatus: EBTStatus;
+begin
+  RepeatNode := @Self.RepeatUntilNodes[Handle.Index];
+  
+  // If MaxTries = 0, fail immediately without executing child
+  if RepeatNode^.MaxTries = 0 then
+  begin
+    if Self.DebugLevel >= EBTDebugLevel.Normal then
+    begin
+      if RepeatNode^.RepeatUntilSuccess then
+        WriteLn(Format('[BT] RepeatUntilSuccess "%s" failed immediately (MaxTries = 0)', [RepeatNode^.Base.Name]))
+      else
+        WriteLn(Format('[BT] RepeatUntilFailure "%s" failed immediately (MaxTries = 0)', [RepeatNode^.Base.Name]));
+    end;
+    Exit(EBTStatus.Failure);
+  end;
+  
+  ChildStatus := Self._ExecuteNode(RepeatNode^.Child, Depth + 1);
+  
+  if RepeatNode^.RepeatUntilSuccess then
+  begin
+    // RepeatUntilSuccess: continue running until child succeeds
+    case ChildStatus of
+      EBTStatus.Success: 
+      begin
+        Result := EBTStatus.Success;
+        RepeatNode^.CurrentTries := 0; // Reset counter on success
+      end;
+      EBTStatus.Failure: 
+      begin
+        Inc(RepeatNode^.CurrentTries);
+        // Check if we've exceeded max tries after incrementing
+        if (RepeatNode^.MaxTries > 0) and (RepeatNode^.CurrentTries >= RepeatNode^.MaxTries) then
+        begin
+          if Self.DebugLevel >= EBTDebugLevel.Normal then
+            WriteLn(Format('[BT] RepeatUntilSuccess "%s" exceeded MaxTries (%d)', 
+              [RepeatNode^.Base.Name, RepeatNode^.MaxTries]));
+          Result := EBTStatus.Failure;
+        end
+        else
+          Result := EBTStatus.Running;
+      end;
+      EBTStatus.Running: Result := EBTStatus.Running;
+    end;
+  end
+  else
+  begin
+    // RepeatUntilFailure: continue running until child fails
+    case ChildStatus of
+      EBTStatus.Success: 
+      begin
+        Inc(RepeatNode^.CurrentTries);
+        // Check if we've exceeded max tries after incrementing
+        if (RepeatNode^.MaxTries > 0) and (RepeatNode^.CurrentTries >= RepeatNode^.MaxTries) then
+        begin
+          if Self.DebugLevel >= EBTDebugLevel.Normal then
+            WriteLn(Format('[BT] RepeatUntilFailure "%s" exceeded MaxTries (%d)', 
+              [RepeatNode^.Base.Name, RepeatNode^.MaxTries]));
+          Result := EBTStatus.Failure;
+        end
+        else
+          Result := EBTStatus.Running;
+      end;
+      EBTStatus.Failure: 
+      begin
+        Result := EBTStatus.Success;
+        RepeatNode^.CurrentTries := 0; // Reset counter on success
+      end;
+      EBTStatus.Running: Result := EBTStatus.Running;
+    end;
+  end;
+end;
+
+// Executes delay nodes - waits for specified time before succeeding
+function TBehaviorTree._ExecuteDelay(Handle: TBTNodeHandle): EBTStatus;
+var
+  DelayNode: ^TBTDelayNode;
+  CurrentTime: Int64;
+begin
+  DelayNode := @Self.DelayNodes[Handle.Index];
+  CurrentTime := Time();
+  
+  if DelayNode^.StartTime = 0 then
+  begin
+    DelayNode^.StartTime := CurrentTime;
+    Result := EBTStatus.Running;
+  end
+  else if (CurrentTime - DelayNode^.StartTime) >= DelayNode^.DelayMS then
+  begin
+    DelayNode^.StartTime := 0;
+    Result := EBTStatus.Success;
+  end
+  else
+  begin
+    Result := EBTStatus.Running;
+  end;
+end;
+
+// Executes static condition nodes - returns fixed result
+function TBehaviorTree._ExecuteStaticCondition(Handle: TBTNodeHandle): EBTStatus;
+var
+  StaticNode: ^TBTStaticConditionNode;
+begin
+  StaticNode := @Self.StaticConditionNodes[Handle.Index];
+  Result := StaticNode^.StaticResult;
+end;
+
+// Executes probability nodes - returns success/failure based on random chance
+function TBehaviorTree._ExecuteProbability(Handle: TBTNodeHandle): EBTStatus;
+var
+  ProbNode: ^TBTProbabilityNode;
+begin
+  ProbNode := @Self.ProbabilityNodes[Handle.Index];
+  if Random() <= ProbNode^.SuccessChance then
+    Result := EBTStatus.Success
+  else
+    Result := EBTStatus.Failure;
+end;
+
+(*
+### TBehaviorTree.GetRemainingTries
+```pascal
+function TBehaviorTree.GetRemainingTries(Handle: TBTNodeHandle): Integer;
+```
+Returns remaining tries for a RepeatUntil node. Returns -1 for unlimited.
+
+Example:
+```pascal
+Remaining := MyTree.GetRemainingTries(RetryNode);
+if Remaining > 0 then
+  WriteLn('Attempts remaining: ', Remaining);
+```
+*)
+function TBehaviorTree.GetRemainingTries(Handle: TBTNodeHandle): Integer;
+var
+  RepeatNode: ^TBTRepeatUntilNode;
+begin
+  if Handle.NodeType in [EBTNodeType.RepeatUntilSuccess, EBTNodeType.RepeatUntilFailure] then
+  begin
+    RepeatNode := @Self.RepeatUntilNodes[Handle.Index];
+    if RepeatNode^.MaxTries <= 0 then
+      Result := -1 // Unlimited
+    else
+      Result := RepeatNode^.MaxTries - RepeatNode^.CurrentTries;
+  end
+  else
+    Result := 0;
+end; 

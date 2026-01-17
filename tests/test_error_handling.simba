@@ -1,0 +1,396 @@
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+function Dbg_Success(): EBTStatus; begin Result := EBTStatus.Success; end;
+function Dbg_Failure(): EBTStatus; begin Result := EBTStatus.Failure; end;
+
+procedure Test_ErrorHandling(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  error: TBTError;
+begin
+  tree.Setup('ErrorTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root.Index := -1;
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Error: Should fail with invalid root');
+  _Assert(tree.HasErrors(), 'Error: HasErrors should be true');
+  error := tree.GetLastError();
+  _Assert(error.ErrorType = EBTErrorType.NullReference, 'Error: Should be NullReference for invalid root');
+  tree.ClearErrors();
+  _Assert(not tree.HasErrors(), 'Error: ClearErrors should reset error state');
+
+  tree.Root := tree.CreateSubtree('BadSubtree', 999);
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Error: Should fail with invalid subtree index');
+  _Assert(tree.GetLastError().ErrorType = EBTErrorType.InvalidSubtree, 'Error: Should be InvalidSubtree');
+
+  tree.Free();
+end;
+
+procedure Test_ProfilingAndTracing(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  trace: array of TBTExecutionTrace;
+  report: array of TBTNodeProfile;
+  i: Integer;
+begin
+  tree.Setup('ProfilingTest');
+  tree.SetDebugLevel(dLevel);
+  tree.Root := tree.CreateSelector('ProfileSel', [tree.CreateAction('A',@Dbg_Failure), tree.CreateAction('B',@Dbg_Success)]);
+
+  if dLevel >= EBTDebugLevel.Normal then
+  begin
+    tree.SetDebugLevel(EBTDebugLevel.Normal);
+    tree.Tick();
+    trace := tree.GetExecutionTrace();
+    _Assert(Length(trace) = 0, 'Profiling: Trace should be empty when not in Verbose mode');
+
+    if dLevel >= EBTDebugLevel.Verbose then
+    begin
+      tree.SetDebugLevel(EBTDebugLevel.Verbose);
+      _Assert(tree.DebugLevel = EBTDebugLevel.Verbose, 'Profiling: Should set Verbose debug level');
+      for i := 1 to 5 do
+        tree.Tick();
+
+      trace := tree.GetExecutionTrace();
+      _Assert(Length(trace) > 0, 'Profiling: Should have trace data in Verbose mode');
+
+      report := tree.GenerateProfileReport();
+      _Assert(Length(report) > 0, 'Profiling: Should generate a report');
+
+      tree.ClearTrace();
+      _Assert(Length(tree.GetExecutionTrace()) = 0, 'Profiling: Should clear trace');
+    end;
+  end;
+
+  tree.Free();
+end;
+
+var
+  g_ErrorTestTree: TBehaviorTree;
+
+function Err_BrokenAction(): EBTStatus;
+begin
+  Result := EBTStatus.Success;
+end;
+
+procedure Test_Enhanced_Error_Context(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  error: TBTError;
+begin
+  tree.Setup('ErrorContextTest');
+  tree.SetDebugLevel(dLevel);
+  g_ErrorTestTree := tree;
+  
+  tree.Blackboard.Put('existing_key', 'test');
+  tree.SetError(EBTErrorType.BlackboardError, 'Missing key nonexistent_key', 'TestNode');
+  
+  _Assert(tree.HasErrors(), 'Enhanced Error: Should have blackboard error');
+  error := tree.GetLastError();
+  _Assert(error.ErrorType = EBTErrorType.BlackboardError, 'Enhanced Error: Should be BlackboardError type');
+  _Assert(Pos('nonexistent_key', error.Message) > 0, 'Enhanced Error: Message should contain missing key name');
+  _Assert(Pos('Available keys:', error.Message) > 0, 'Enhanced Error: Should list available keys');
+  _Assert(Pos('EXISTING_KEY', error.Message) > 0, 'Enhanced Error: Should show existing key in list');
+  
+  tree.Free();
+end;
+
+procedure Test_Error_History_Management(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  i: Integer;
+  lastError: TBTError;
+begin
+  tree.Setup('ErrorHistoryTest');
+  tree.SetDebugLevel(dLevel);
+  
+  for i := 1 to 3 do
+    tree.SetError(EBTErrorType.InvalidNode, Format('Test error %d', [i]), Format('TestNode%d', [i]));
+  
+  _Assert(Length(tree.ErrorHistory) = 3, 'Error History: Should have 3 errors in history');
+  lastError := tree.GetLastError();
+  _Assert(lastError.ErrorType = EBTErrorType.InvalidNode, 'Error History: Last error should be InvalidNode');
+  _Assert(Pos('Test error 3', lastError.Message) > 0, 'Error History: Should contain last error message');
+  
+  _Assert(tree.HasErrors(), 'Error History: Should have errors');
+  
+  tree.ClearErrors();
+  _Assert(not tree.HasErrors(), 'Error History: Should have no errors after clearing');
+  _Assert(Length(tree.ErrorHistory) = 0, 'Error History: History should be empty after clearing');
+  
+  tree.Free();
+end;
+
+procedure Test_Error_Message_Enhancement(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  error: TBTError;
+begin
+  tree.Setup('ErrorEnhancementTest');
+  tree.SetDebugLevel(dLevel);
+  
+  tree.SetError(EBTErrorType.InvalidNode, 'Action node has no assigned function', 'BrokenActionNode');
+  error := tree.GetLastError();
+  _Assert(error.ErrorType = EBTErrorType.InvalidNode, 'Error Enhancement: Should store correct error type');
+  _Assert(Pos('BrokenActionNode', error.Message) > 0, 'Error Enhancement: Should include node name');
+  
+  tree.SetError(EBTErrorType.MaxDepthExceeded, 'Maximum recursion depth exceeded', 'CircularNode');
+  error := tree.GetLastError();
+  _Assert(error.ErrorType = EBTErrorType.MaxDepthExceeded, 'Error Enhancement: Should store correct error type');
+  _Assert(Pos('CircularNode', error.Message) > 0, 'Error Enhancement: Should include node name');
+  
+  tree.SetError(EBTErrorType.InvalidSubtree, 'Invalid subtree index: 99', 'MissingSubtree');
+  error := tree.GetLastError();
+  _Assert(error.ErrorType = EBTErrorType.InvalidSubtree, 'Error Enhancement: Should store correct error type');
+  _Assert(Pos('99', error.Message) > 0, 'Error Enhancement: Should include invalid index');
+  
+  tree.Free();
+end;
+
+procedure Test_Real_World_Error_Scenarios(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+  error: TBTError;
+begin
+  tree.Setup('RealWorldErrorTest');
+  tree.SetDebugLevel(dLevel);
+  
+  tree.Root.Index := -1;
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Real World: Should fail with invalid root');
+  _Assert(tree.HasErrors(), 'Real World: Should have error for invalid root');
+  error := tree.GetLastError();
+  _Assert(error.ErrorType = EBTErrorType.NullReference, 'Real World: Should be NullReference for invalid root');
+  
+  tree.ClearErrors();
+  
+  tree.Root := tree.CreateSubtree('BadSubtree', 999);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Real World: Should fail with invalid subtree');
+  error := tree.GetLastError();
+  _Assert(error.ErrorType = EBTErrorType.InvalidSubtree, 'Real World: Should be InvalidSubtree error');
+  _Assert(Pos('999', error.Message) > 0, 'Real World: Should include invalid index in message');
+  
+  tree.Free();
+end;
+
+var
+  g_EdgeDepthCounter: Integer;
+
+function Edge_Success(): EBTStatus; begin Result := EBTStatus.Success; end;
+function Edge_Failure(): EBTStatus; begin Result := EBTStatus.Failure; end;
+function Edge_DepthCounter(): EBTStatus; begin Inc(g_EdgeDepthCounter); Result := EBTStatus.Success; end;
+
+procedure Test_Empty_Configurations(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  emptyChildren: TBTNodeHandleArray;
+  status: EBTStatus;
+begin
+  tree.Setup('EmptyConfigTest');
+  tree.SetDebugLevel(dLevel);
+  SetLength(emptyChildren, 0);
+
+  tree.Root := tree.CreateSequence('EmptySeq', emptyChildren);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Empty sequence should succeed');
+
+  tree.Root := tree.CreateSelector('EmptySelector', emptyChildren);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Empty selector should fail');
+
+  tree.Root := tree.CreateWeightedSelector('EmptyWeighted', emptyChildren, []);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Empty weighted selector should fail');
+
+  tree.Free();
+end;
+
+procedure Test_Invalid_Handles(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  invalidHandle: TBTNodeHandle;
+  status: EBTStatus;
+begin
+  tree.Setup('InvalidHandleTest');
+  tree.SetDebugLevel(dLevel);
+
+  invalidHandle.Index := -1;
+  invalidHandle.NodeType := EBTNodeType.Action;
+  
+  tree.Root := invalidHandle;
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Invalid negative handle should fail');
+  _Assert(tree.HasErrors(), 'Should have error for invalid handle');
+
+  invalidHandle.Index := 9999;
+  tree.Root := invalidHandle;
+  tree.ClearErrors();
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Out of bounds handle should fail');
+  _Assert(tree.HasErrors(), 'Should have error for out of bounds handle');
+
+  tree.Free();
+end;
+
+procedure Test_Extreme_Depth(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  current, child: TBTNodeHandle;
+  i: Integer;
+  status: EBTStatus;
+begin
+  tree.Setup('ExtremeDepthTest');
+  tree.SetDebugLevel(dLevel);
+  g_EdgeDepthCounter := 0;
+
+  current := tree.CreateAction('Deep', @Edge_DepthCounter);
+  
+  for i := 1 to 260 do
+  begin
+    child := current;
+    current := tree.CreateInverter('Inverter' + ToStr(i), child);
+  end;
+  
+  tree.Root := current;
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Extreme depth should fail');
+  _Assert(tree.HasErrors(), 'Should have max depth error');
+  _Assert(g_EdgeDepthCounter = 0, 'Deep action should not execute');
+
+  tree.Free();
+end;
+
+procedure Test_Blackboard_Edge_Cases(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('BlackboardEdgeTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root := tree.CreateBlackboardCondition('MissingKey', 'nonexistent', EBBOperator.Equal, 100);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Missing blackboard key should fail');
+
+  tree.Blackboard.Put('bad_idx', -1);
+  tree.Root := tree.CreateBlackboardSelector('BadIdx', 'bad_idx', [tree.CreateAction('A', @Edge_Success)]);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Invalid blackboard selector index should fail');
+
+  tree.Blackboard.Put('oob_idx', 10);
+  tree.Root := tree.CreateBlackboardSelector('OOB', 'oob_idx', [tree.CreateAction('A', @Edge_Success)]);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Out of bounds blackboard selector should fail');
+
+  tree.Free();
+end;
+
+procedure Test_Resource_Cleanup(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  i: Integer;
+  children: TBTNodeHandleArray;
+begin
+  tree.Setup('ResourceTest');
+  tree.SetDebugLevel(dLevel);
+
+  SetLength(children, 50);
+  for i := 0 to High(children) do
+    children[i] := tree.CreateAction('Action' + ToStr(i), @Edge_Success);
+
+  tree.Root := tree.CreateSequence('BigSequence', children);
+  
+  for i := 1 to 10 do
+    tree.Tick();
+
+  _Assert(tree.Tick() = EBTStatus.Success, 'Large tree should function normally');
+
+  tree.Free();
+end;
+
+procedure Test_Weighted_Selector_Edge_Cases(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('WeightedEdgeTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root := tree.CreateWeightedSelector('ZeroWeights', 
+    [tree.CreateAction('A', @Edge_Success)], [0.0]);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Zero weight should fail selection');
+
+  tree.Root := tree.CreateWeightedSelector('NegativeWeights',
+    [tree.CreateAction('A', @Edge_Success)], [-1.0]);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Negative weight should fail selection');
+
+  tree.Root := tree.CreateWeightedSelector('MismatchWeights',
+    [tree.CreateAction('A', @Edge_Success), tree.CreateAction('B', @Edge_Success)], [1.0]);
+  status := tree.Tick();
+
+  tree.Free();
+end;
+
+procedure Test_Deep_Subtree_Chain(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  subtrees: array of PBehaviorTree;
+  i, idx: Integer;
+  status: EBTStatus;
+begin
+  tree.Setup('DeepSubtreeTest');
+  tree.SetDebugLevel(dLevel);
+  
+  SetLength(subtrees, 5);
+  for i := 0 to High(subtrees) do
+  begin
+    New(subtrees[i]);
+    subtrees[i]^.Setup('DeepSubtree' + ToStr(i));
+  end;
+  
+  subtrees[4]^.Root := subtrees[4]^.CreateAction('FinalAction', @Edge_Success);
+  
+  for i := 3 downto 0 do
+  begin
+    idx := subtrees[i]^.AddSubtree(subtrees[i + 1]);
+    subtrees[i]^.Root := subtrees[i]^.CreateSubtree('CallNext', idx);
+  end;
+  
+  idx := tree.AddSubtree(subtrees[0]);
+  tree.Root := tree.CreateSubtree('StartChain', idx);
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Deep subtree chain should succeed');
+  _Assert(not tree.HasErrors(), 'Deep subtree chain should not have errors');
+
+  tree.Free();
+end;
+
+procedure RunErrorHandlingTests(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+begin
+  WriteLn('Running Error Handling Tests...');
+  
+  Test_ErrorHandling(dLevel);
+  Test_ProfilingAndTracing(dLevel);
+  
+  Test_Enhanced_Error_Context(dLevel);
+  Test_Error_History_Management(dLevel);
+  Test_Error_Message_Enhancement(dLevel);
+  Test_Real_World_Error_Scenarios(dLevel);
+  
+  Test_Empty_Configurations(dLevel);
+  Test_Invalid_Handles(dLevel);
+  Test_Extreme_Depth(dLevel);
+  Test_Blackboard_Edge_Cases(dLevel);
+  Test_Resource_Cleanup(dLevel);
+  Test_Weighted_Selector_Edge_Cases(dLevel);
+  Test_Deep_Subtree_Chain(dLevel);
+  
+  WriteLn('...Error Handling Tests Passed.');
+end;

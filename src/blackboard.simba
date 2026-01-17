@@ -1,0 +1,837 @@
+(*
+## Blackboard
+Shared data storage for behavior trees.
+
+Thread-safe key-value store that all nodes can read from and write to.
+Supports any data type and provides comparison operations for conditions.
+*)
+
+{$DEFINE WL_BLACKBOARD_INCLUDED}
+
+type
+  (*
+  ### EBBOperator
+  Comparison operators for blackboard conditions.
+  
+  ```pascal
+  HealthCheck := Tree.CreateBlackboardCondition('Health Check', 'Health', EBBOperator.GreaterThan, 50);
+  ```
+  *)
+  EBBOperator = (Equal, NotEqual, GreaterThan, LessThan, GreaterThanOrEqual, LessThanOrEqual);
+  
+  EBBChangeType = (Create, Update, Delete, Read);
+
+  TBlackboardChange = record
+    Key: String;
+    OldValue: Variant;
+    NewValue: Variant;
+    ChangeType: EBBChangeType;
+    Timestamp: Double;
+  end;
+
+  TStringIntern = record
+    StringToID: TStringMap<Integer>;
+    IDToString: TStringArray;
+    NextID: Integer;
+    TotalOps: Integer;
+    CacheHits: Integer;
+    HashCache: array of record
+      Hash: UInt32;
+      ID: Integer;
+      Valid: Boolean;
+    end;
+  end;
+
+  TBlackboard = record
+    Values: array of Variant;
+    ValidSlots: array of Boolean;
+    StringIntern: TStringIntern;
+    EnableTracing: Boolean;
+    WatchedKeys: TStringArray;
+    Lock: TLock;
+    ActivityStream: array of TBlackboardChange;
+    MaxActivitySize: Integer;
+    ActivityEnabled: Boolean;
+  end;
+
+// Optimized key lookup using string interning and hash caching
+function TBlackboard._InternKey(Key: String): Integer;
+var
+  Hash: UInt32;
+  i: Integer;
+begin
+  Inc(Self.StringIntern.TotalOps);
+  Hash := Key.Hash();
+  
+  for i := 0 to High(Self.StringIntern.HashCache) do
+  begin
+    if Self.StringIntern.HashCache[i].Valid and 
+       (Self.StringIntern.HashCache[i].Hash = Hash) then
+    begin
+      Inc(Self.StringIntern.CacheHits);
+      Result := Self.StringIntern.HashCache[i].ID;
+      Exit;
+    end;
+  end;
+  
+  // Cache miss - check string map
+  if Self.StringIntern.StringToID.Exists(Key) then
+  begin
+    Result := Self.StringIntern.StringToID.Value[Key];
+    Self._AddToHashCache(Hash, Result);
+  end
+  else
+  begin
+    // New string - assign next available ID
+    Result := Self.StringIntern.NextID;
+    Inc(Self.StringIntern.NextID);
+    Self.StringIntern.StringToID.Value[Key] := Result;
+    SetLength(Self.StringIntern.IDToString, Length(Self.StringIntern.IDToString) + 1);
+    Self.StringIntern.IDToString[High(Self.StringIntern.IDToString)] := Key;
+    Self._AddToHashCache(Hash, Result);
+  end;
+end;
+
+// Adds entries to the hash cache for performance optimization
+procedure TBlackboard._AddToHashCache(Hash: UInt32; ID: Integer);
+var
+  i: Integer;
+begin
+  // Look for empty slot first
+  for i := 0 to High(Self.StringIntern.HashCache) do
+  begin
+    if not Self.StringIntern.HashCache[i].Valid then
+    begin
+      Self.StringIntern.HashCache[i].Hash := Hash;
+      Self.StringIntern.HashCache[i].ID := ID;
+      Self.StringIntern.HashCache[i].Valid := True;
+      Exit;
+    end;
+  end;
+  
+  // No empty slot - expand cache
+  SetLength(Self.StringIntern.HashCache, Length(Self.StringIntern.HashCache) + 1);
+  i := High(Self.StringIntern.HashCache);
+  Self.StringIntern.HashCache[i].Hash := Hash;
+  Self.StringIntern.HashCache[i].ID := ID;
+  Self.StringIntern.HashCache[i].Valid := True;
+end;
+
+(*
+### TBlackboard.Setup
+```pascal
+procedure TBlackboard.Setup();
+```
+Initializes the blackboard. Must be called before use.
+
+Example:
+```pascal
+Blackboard.Setup();
+```
+*)
+procedure TBlackboard.Setup();
+begin
+  Self.Lock := TLock.Create();
+  Self.MaxActivitySize := 1000;
+  Self.ActivityEnabled := True;
+  Self.StringIntern.NextID := 0;
+  SetLength(Self.StringIntern.IDToString, 0);
+  SetLength(Self.StringIntern.HashCache, 0);
+  SetLength(Self.Values, 0);
+  SetLength(Self.ValidSlots, 0);
+  Self.StringIntern.TotalOps := 0;
+  Self.StringIntern.CacheHits := 0;
+end;
+
+(*
+### TBlackboard.Free
+```pascal
+procedure TBlackboard.Free();
+```
+Cleans up blackboard resources.
+
+Example:
+```pascal
+Blackboard.Free();
+```
+*)
+procedure TBlackboard.Free();
+begin
+  if Assigned(@Self.Lock) then
+    Self.Lock.Free();
+end;
+
+(*
+### TBlackboard.Get
+```pascal
+function TBlackboard.Get(Key: String; Default: Variant = nil): Variant;
+```
+Gets a value from the blackboard.
+
+Example:
+```pascal
+Health := Blackboard.Get('Health', 100); // Default to 100 if not found
+```
+*)
+function TBlackboard.Get(Key: String; Default: Variant = nil): Variant;
+var
+  KeyID: Integer;
+  Change: TBlackboardChange;
+begin
+  Self.Lock.Enter();
+  try
+    KeyID := Self._InternKey(Key);
+    
+    if (KeyID < Length(Self.Values)) and Self.ValidSlots[KeyID] then
+    begin
+      Result := Self.Values[KeyID];
+      
+      if Self.ActivityEnabled then
+      begin
+        Change.Key := Key;
+        Change.OldValue := nil;
+        Change.NewValue := Result;
+        Change.ChangeType := EBBChangeType.Read;
+        Change.Timestamp := PerformanceTime();
+        Self._AddToActivityStream(Change);
+      end;
+    end
+    else
+      Result := Default;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.Put
+```pascal
+procedure TBlackboard.Put(Key: String; Value: Variant);
+```
+Stores a value in the blackboard.
+
+Example:
+```pascal
+Blackboard.Put('Health', 85);
+Blackboard.Put('Position', TPoint.Create(100, 200));
+```
+*)
+procedure TBlackboard.Put(Key: String; Value: Variant);
+var
+  KeyID: Integer;
+  OldValue: Variant;
+  IsNew: Boolean;
+  Change: TBlackboardChange;
+begin
+  Self.Lock.Enter();
+  try
+    KeyID := Self._InternKey(Key);
+    
+    if KeyID >= Length(Self.Values) then
+    begin
+      SetLength(Self.Values, KeyID + 1);
+      SetLength(Self.ValidSlots, KeyID + 1);
+    end;
+    
+    IsNew := not Self.ValidSlots[KeyID];
+    if not IsNew then
+      OldValue := Self.Values[KeyID];
+
+    // Only update if new or value actually changed
+    if (not IsNew) and (OldValue = Value) then
+      Exit;
+
+    Self.Values[KeyID] := Value;
+    Self.ValidSlots[KeyID] := True;
+
+    if Self.ActivityEnabled then
+    begin
+      Change.Key := Key;
+      Change.OldValue := OldValue;
+      Change.NewValue := Value;
+      if IsNew then
+        Change.ChangeType := EBBChangeType.Create
+      else
+        Change.ChangeType := EBBChangeType.Update;
+      Change.Timestamp := PerformanceTime();
+      Self._AddToActivityStream(Change);
+    end;
+
+    if Self.EnableTracing then
+    begin
+      if IsNew then
+        WriteLn(Format('[BLACKBOARD] Created "%s" = %s', [Key, ToStr(Value)]))
+      else
+        WriteLn(Format('[BLACKBOARD] Updated "%s" = %s', [Key, ToStr(Value)]));
+    end;
+
+    if Self._IsKeyWatched(Key) then
+    begin
+      if IsNew then
+        WriteLn(Format('[BLACKBOARD WATCH] Key "%s" created: %s', [Key, ToStr(Value)]))
+      else
+        WriteLn(Format('[BLACKBOARD WATCH] Key "%s" changed: %s -> %s', [Key, ToStr(OldValue), ToStr(Value)]));
+    end;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.HasKey
+```pascal
+function TBlackboard.HasKey(Key: String): Boolean;
+```
+Checks if a key exists.
+
+Example:
+```pascal
+if Blackboard.HasKey('Health') then
+  WriteLn('Health is tracked');
+```
+*)
+function TBlackboard.HasKey(Key: String): Boolean;
+var
+  KeyID: Integer;
+begin
+  Self.Lock.Enter();
+  try
+    KeyID := Self._InternKey(Key);
+    Result := (KeyID < Length(Self.Values)) and Self.ValidSlots[KeyID];
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.RemoveKey
+```pascal
+function TBlackboard.RemoveKey(Key: String): Boolean;
+```
+Removes a key and its value.
+
+Example:
+```pascal
+Blackboard.RemoveKey('TempData');
+```
+*)
+function TBlackboard.RemoveKey(Key: String): Boolean;
+var
+  KeyID: Integer;
+  OldValue: Variant;
+  Change: TBlackboardChange;
+begin
+  Self.Lock.Enter();
+  try
+    KeyID := Self._InternKey(Key);
+    Result := (KeyID < Length(Self.Values)) and Self.ValidSlots[KeyID];
+    if Result then
+    begin
+      OldValue := Self.Values[KeyID];
+      Self.ValidSlots[KeyID] := False;
+      
+      if Self.ActivityEnabled then
+      begin
+        Change.Key := Key;
+        Change.OldValue := OldValue;
+        Change.NewValue := nil;
+        Change.ChangeType := EBBChangeType.Delete;
+        Change.Timestamp := PerformanceTime();
+        Self._AddToActivityStream(Change);
+      end;
+      
+      if Self.EnableTracing then
+        WriteLn(Format('[BLACKBOARD] Deleted "%s" (was: %s)', [Key, ToStr(OldValue)]));
+    end;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.GetKeys
+```pascal
+function TBlackboard.GetKeys(): TStringArray;
+```
+Gets all keys currently stored.
+
+Example:
+```pascal
+Keys := Blackboard.GetKeys();
+```
+*)
+function TBlackboard.GetKeys(): TStringArray;
+var
+  i, Count: Integer;
+begin
+  Self.Lock.Enter();
+  try
+    SetLength(Result, 0);
+    for i := 0 to High(Self.ValidSlots) do
+      if Self.ValidSlots[i] then
+      begin
+        Count := Length(Result);
+        SetLength(Result, Count + 1);
+        Result[Count] := Self.StringIntern.IDToString[i];
+      end;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.Count
+```pascal
+function TBlackboard.Count(): Integer;
+```
+Returns the number of keys stored.
+
+Example:
+```pascal
+WriteLn(Format('Blackboard has %d entries', [Blackboard.Count()]));
+```
+*)
+function TBlackboard.Count(): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 0 to High(Self.ValidSlots) do
+    if Self.ValidSlots[i] then
+      Inc(Result);
+end;
+
+(*
+### TBlackboard.Clear
+```pascal
+procedure TBlackboard.Clear();
+```
+Removes all keys and values.
+
+Example:
+```pascal
+Blackboard.Clear();
+```
+*)
+procedure TBlackboard.Clear();
+begin
+  Self.Lock.Enter();
+  try
+    SetLength(Self.Values, 0);
+    SetLength(Self.ValidSlots, 0);
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.Compare
+```pascal
+function TBlackboard.Compare(Key: String; Op: EBBOperator; CompareWith: Variant): Boolean;
+```
+Compares a blackboard value with another value.
+
+Example:
+```pascal
+if Blackboard.Compare('Health', EBBOperator.GreaterThan, 50) then
+  WriteLn('Health is good');
+```
+*)
+function TBlackboard.Compare(Key: String; Op: EBBOperator; CompareWith: Variant): Boolean;
+var
+  KeyID: Integer;
+  Value: Variant;
+begin
+  Result := False;
+  Self.Lock.Enter();
+  try
+    KeyID := Self._InternKey(Key);
+    if (KeyID >= Length(Self.Values)) or not Self.ValidSlots[KeyID] then Exit;
+    Value := Self.Values[KeyID];
+    case Op of
+      EBBOperator.Equal: Result := (Value = CompareWith);
+      EBBOperator.NotEqual: Result := (Value <> CompareWith);
+      EBBOperator.GreaterThan: Result := (Value > CompareWith);
+      EBBOperator.LessThan: Result := (Value < CompareWith);
+      EBBOperator.GreaterThanOrEqual: Result := (Value >= CompareWith);
+      EBBOperator.LessThanOrEqual: Result := (Value <= CompareWith);
+    end;
+  except
+    Result := False;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+// Checks if a key is being watched for changes
+function TBlackboard._IsKeyWatched(Key: String): Boolean;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Self.WatchedKeys) do
+    if Self.WatchedKeys[i] = Key then
+      Exit(True);
+  Result := False;
+end;
+
+(*
+### TBlackboard.Watch
+```pascal
+procedure TBlackboard.Watch(Key: String);
+```
+Adds a key to the watch list for debugging.
+
+Example:
+```pascal
+Blackboard.Watch('Health');
+```
+*)
+procedure TBlackboard.Watch(Key: String);
+begin
+  if not Self._IsKeyWatched(Key) then
+  begin
+    SetLength(Self.WatchedKeys, Length(Self.WatchedKeys) + 1);
+    Self.WatchedKeys[High(Self.WatchedKeys)] := Key;
+  end;
+end;
+
+(*
+### TBlackboard.Unwatch
+```pascal
+procedure TBlackboard.Unwatch(Key: String);
+```
+Removes a key from the watch list.
+
+Example:
+```pascal
+Blackboard.Unwatch('Health');
+```
+*)
+procedure TBlackboard.Unwatch(Key: String);
+var
+  i, j: Integer;
+begin
+  for i := 0 to High(Self.WatchedKeys) do
+    if Self.WatchedKeys[i] = Key then
+    begin
+      for j := i to High(Self.WatchedKeys) - 1 do
+        Self.WatchedKeys[j] := Self.WatchedKeys[j + 1];
+      SetLength(Self.WatchedKeys, Length(Self.WatchedKeys) - 1);
+      Break;
+    end;
+end;
+
+(*
+### TBlackboard.PrintEntries
+```pascal
+procedure TBlackboard.PrintEntries();
+```
+Prints all entries to console for debugging.
+
+Example:
+```pascal
+Blackboard.PrintEntries();
+```
+*)
+procedure TBlackboard.PrintEntries();
+var
+  Keys: TStringArray;
+  i: Integer;
+begin
+  WriteLn('--- Blackboard Entries ---');
+  Self.Lock.Enter();
+  try
+    Keys := Self.GetKeys();
+    if Length(Keys) = 0 then
+      WriteLn('(Empty)')
+    else
+      for i := 0 to High(Keys) do
+        if Keys[i] <> '' then
+          WriteLn(Format('%s = %s', [Keys[i], ToStr(Self.Get(Keys[i]))]));
+  finally
+    Self.Lock.Leave();
+  end;
+  WriteLn(''.PadLeft(25, '-'));
+end;
+
+(*
+### TBlackboard.GetKeyID
+```pascal
+function TBlackboard.GetKeyID(Key: String): Integer;
+```
+Gets the internal ID for a key for optimized access.
+
+Example:
+```pascal
+KeyID := Blackboard.GetKeyID('Health');
+```
+*)
+function TBlackboard.GetKeyID(Key: String): Integer;
+begin
+  Self.Lock.Enter();
+  try
+    Result := Self._InternKey(Key);
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.GetByID
+```pascal
+function TBlackboard.GetByID(KeyID: Integer; Default: Variant = nil): Variant;
+```
+Gets a value using the internal key ID for optimized access.
+
+Example:
+```pascal
+KeyID := Blackboard.GetKeyID('Health');
+Health := Blackboard.GetByID(KeyID, 100); // Default to 100 if not found
+```
+*)
+function TBlackboard.GetByID(KeyID: Integer; Default: Variant = nil): Variant;
+begin
+  Self.Lock.Enter();
+  try
+    if (KeyID < Length(Self.Values)) and Self.ValidSlots[KeyID] then
+      Result := Self.Values[KeyID]
+    else
+      Result := Default;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.PutByID
+```pascal
+procedure TBlackboard.PutByID(KeyID: Integer; Value: Variant);
+```
+Sets a value using the internal key ID for optimized access.
+
+Example:
+```pascal
+KeyID := Blackboard.GetKeyID('Health');
+Blackboard.PutByID(KeyID, 85);
+```
+*)
+procedure TBlackboard.PutByID(KeyID: Integer; Value: Variant);
+begin
+  Self.Lock.Enter();
+  try
+    if KeyID >= Length(Self.Values) then
+    begin
+      SetLength(Self.Values, KeyID + 1);
+      SetLength(Self.ValidSlots, KeyID + 1);
+    end;
+    
+    Self.Values[KeyID] := Value;
+    Self.ValidSlots[KeyID] := True;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.PrintMetrics
+```pascal
+procedure TBlackboard.PrintMetrics();
+```
+Prints performance metrics for the blackboard.
+
+Example:
+```pascal
+Blackboard.PrintMetrics();
+```
+*)
+procedure TBlackboard.PrintMetrics();
+var
+  HitRate: Single;
+begin
+  Self.Lock.Enter();
+  try
+    if Self.StringIntern.TotalOps > 0 then
+      HitRate := (Self.StringIntern.CacheHits / Self.StringIntern.TotalOps) * 100.0
+    else
+      HitRate := 0.0;
+      
+    WriteLn('--- Performance Metrics ---');
+    WriteLn(Format('Cache Hit Rate: %.1f%%', [HitRate]));
+    WriteLn(Format('Total Operations: %d', [Self.StringIntern.TotalOps]));
+    WriteLn(Format('Cache Hits: %d', [Self.StringIntern.CacheHits]));
+    WriteLn(Format('Cache Size: %d', [Length(Self.StringIntern.HashCache)]));
+    WriteLn(Format('Unique Keys: %d', [Length(Self.StringIntern.IDToString)]));
+    WriteLn(Format('Valid Entries: %d', [Self.Count()]));
+    WriteLn(''.PadLeft(30, '-'));
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+// Adds change entries to activity stream for debugging
+procedure TBlackboard._AddToActivityStream(Change: TBlackboardChange);
+begin
+  if Length(Self.ActivityStream) >= Self.MaxActivitySize then
+  begin
+    Move(Self.ActivityStream[1], Self.ActivityStream[0], 
+         (Length(Self.ActivityStream) - 1) * SizeOf(TBlackboardChange));
+    Self.ActivityStream[High(Self.ActivityStream)] := Change;
+  end
+  else
+  begin
+    SetLength(Self.ActivityStream, Length(Self.ActivityStream) + 1);
+    Self.ActivityStream[High(Self.ActivityStream)] := Change;
+  end;
+end;
+
+(*
+### TBlackboard.GetActivitySince
+```pascal
+function TBlackboard.GetActivitySince(Timestamp: Double): array of TBlackboardChange;
+```
+Gets all activity changes since a specific timestamp.
+
+Example:
+```pascal
+StartTime := PerformanceTime();
+// ... do something ...
+Changes := Blackboard.GetActivitySince(StartTime);
+```
+*)
+function TBlackboard.GetActivitySince(Timestamp: Double): array of TBlackboardChange;
+var
+  i, Count: Integer;
+begin
+  SetLength(Result, 0);
+  Count := 0;
+  
+  Self.Lock.Enter();
+  try
+    for i := 0 to High(Self.ActivityStream) do
+      if Self.ActivityStream[i].Timestamp > Timestamp then
+        Inc(Count);
+    
+    if Count > 0 then
+    begin
+      SetLength(Result, Count);
+      Count := 0;
+      for i := 0 to High(Self.ActivityStream) do
+        if Self.ActivityStream[i].Timestamp > Timestamp then
+        begin
+          Result[Count] := Self.ActivityStream[i];
+          Inc(Count);
+        end;
+    end;
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.GetRecentActivity
+```pascal
+function TBlackboard.GetRecentActivity(MaxCount: Integer = 50): array of TBlackboardChange;
+```
+Gets the most recent activity changes.
+
+Example:
+```pascal
+RecentChanges := Blackboard.GetRecentActivity(20); // Get last 20 changes
+```
+*)
+function TBlackboard.GetRecentActivity(MaxCount: Integer = 50): array of TBlackboardChange;
+var
+  i, StartIndex: Integer;
+begin
+  Self.Lock.Enter();
+  try
+    if Length(Self.ActivityStream) = 0 then
+    begin
+      SetLength(Result, 0);
+      Exit;
+    end;
+    
+    StartIndex := Max(0, Length(Self.ActivityStream) - MaxCount);
+    SetLength(Result, Length(Self.ActivityStream) - StartIndex);
+    
+    for i := StartIndex to High(Self.ActivityStream) do
+      Result[i - StartIndex] := Self.ActivityStream[i];
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.ClearActivity
+```pascal
+procedure TBlackboard.ClearActivity();
+```
+Clears the activity history.
+
+Example:
+```pascal
+Blackboard.ClearActivity();
+```
+*)
+procedure TBlackboard.ClearActivity();
+begin
+  Self.Lock.Enter();
+  try
+    SetLength(Self.ActivityStream, 0);
+  finally
+    Self.Lock.Leave();
+  end;
+end;
+
+(*
+### TBlackboard.PrintActivity
+```pascal
+procedure TBlackboard.PrintActivity(MaxCount: Integer = 20);
+```
+Prints recent activity for debugging.
+
+Example:
+```pascal
+Blackboard.PrintActivity(10); // Print last 10 activities
+```
+*)
+procedure TBlackboard.PrintActivity(MaxCount: Integer = 20);
+var
+  Activity: array of TBlackboardChange;
+  i: Integer;
+  TypeStr: String;
+begin
+  Activity := Self.GetRecentActivity(MaxCount);
+  
+  WriteLn('--- Activity Stream ---');
+  if Length(Activity) = 0 then
+    WriteLn('(No activity)')
+  else
+    for i := 0 to High(Activity) do
+    begin
+      case Activity[i].ChangeType of
+        EBBChangeType.Create: TypeStr := 'CREATE';
+        EBBChangeType.Update: TypeStr := 'UPDATE';
+        EBBChangeType.Delete: TypeStr := 'DELETE';
+        EBBChangeType.Read: TypeStr := 'READ';
+      end;
+      
+      if Activity[i].ChangeType = EBBChangeType.Update then
+        WriteLn(Format('[%.6f] %s %s: %s -> %s', [
+          Activity[i].Timestamp, TypeStr, Activity[i].Key,
+          ToStr(Activity[i].OldValue), ToStr(Activity[i].NewValue)]))
+      else
+        WriteLn(Format('[%.6f] %s %s: %s', [
+          Activity[i].Timestamp, TypeStr, Activity[i].Key, ToStr(Activity[i].NewValue)]));
+    end;
+  WriteLn(''.PadLeft(25, '-'));
+end;
+
+// Validates blackboard key existence for error reporting
+function TBlackboard._CheckKey(Key: String): String;
+begin
+  if not Self.HasKey(Key) then
+    Result := Format('Key "%s" not found', [Key])
+  else
+    Result := '';
+end;

@@ -1,0 +1,375 @@
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+var
+  g_CompositeCounter: Integer;
+  g_DecoratorCounter: Integer;
+  g_SlowTaskStartTime: Int64;
+  g_SlowTaskRunning: Boolean;
+  g_StandardCounter: Integer;
+
+function Comp_AlwaysSuccess(): EBTStatus; begin Inc(g_CompositeCounter); Result := EBTStatus.Success; end;
+function Comp_AlwaysFailure(): EBTStatus; begin Inc(g_CompositeCounter); Result := EBTStatus.Failure; end;
+
+procedure Test_Composite_Sequence(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+begin
+  tree.Setup('SequenceTest');
+  tree.SetDebugLevel(dLevel);
+  g_CompositeCounter := 0;
+
+  tree.Root := tree.CreateSequence('SuccessSeq', [tree.CreateAction('A',@Comp_AlwaysSuccess), tree.CreateAction('B',@Comp_AlwaysSuccess)]);
+  _Assert(tree.Tick() = EBTStatus.Success, 'Sequence should succeed');
+  _Assert(g_CompositeCounter = 2, 'Sequence Success: All children ran');
+
+  g_CompositeCounter := 0;
+  tree.Root := tree.CreateSequence('FailSeq', [tree.CreateAction('A',@Comp_AlwaysSuccess), tree.CreateAction('B',@Comp_AlwaysFailure), tree.CreateAction('C',@Comp_AlwaysSuccess)]);
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Sequence should fail');
+  _Assert(g_CompositeCounter = 2, 'Sequence Fail: Execution stopped');
+
+  tree.Free();
+end;
+
+procedure Test_Composite_Selector(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+begin
+  tree.Setup('SelectorTest');
+  tree.SetDebugLevel(dLevel);
+  g_CompositeCounter := 0;
+
+  tree.Root := tree.CreateSelector('SuccessSel', [tree.CreateAction('A',@Comp_AlwaysFailure), tree.CreateAction('B',@Comp_AlwaysSuccess), tree.CreateAction('C',@Comp_AlwaysSuccess)]);
+  _Assert(tree.Tick() = EBTStatus.Success, 'Selector should succeed');
+  _Assert(g_CompositeCounter = 2, 'Selector Success: Execution stopped');
+
+  g_CompositeCounter := 0;
+  tree.Root := tree.CreateSelector('FailSel', [tree.CreateAction('A',@Comp_AlwaysFailure), tree.CreateAction('B',@Comp_AlwaysFailure)]);
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Selector should fail');
+  _Assert(g_CompositeCounter = 2, 'Selector Fail: All children ran');
+
+  tree.Free();
+end;
+
+procedure Test_Composite_Advanced(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+begin
+  tree.Setup('AdvancedCompositeTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root := tree.CreateWeightedSelector('Weighted', [tree.CreateAction('A',@Comp_AlwaysSuccess), tree.CreateAction('B',@Comp_AlwaysFailure)], [1.0, 0.0]);
+  _Assert(tree.Tick() = EBTStatus.Success, 'Weighted selector works');
+
+  tree.Blackboard.Put('idx', 1);
+  tree.Root := tree.CreateBlackboardSelector('BB', 'idx', [tree.CreateAction('A',@Comp_AlwaysFailure), tree.CreateAction('B',@Comp_AlwaysSuccess)]);
+  _Assert(tree.Tick() = EBTStatus.Success, 'Blackboard selector works');
+
+  tree.Free();
+end;
+
+function Dec_Success(): EBTStatus; begin Inc(g_DecoratorCounter); Result := EBTStatus.Success; end;
+function Dec_Failure(): EBTStatus; begin Inc(g_DecoratorCounter); Result := EBTStatus.Failure; end;
+
+function Dec_NonBlockingSlow(): EBTStatus; 
+begin 
+  if not g_SlowTaskRunning then
+  begin
+    g_SlowTaskStartTime := Time();
+    g_SlowTaskRunning := True;
+    Result := EBTStatus.Running;
+  end
+  else if (Time() - g_SlowTaskStartTime) >= 100 then
+  begin
+    g_SlowTaskRunning := False;
+    Result := EBTStatus.Success;
+  end
+  else
+    Result := EBTStatus.Running;
+end;
+
+procedure Test_Decorator_Logic(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+begin
+  tree.Setup('DecoratorLogicTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root := tree.CreateInverter('Inverter', tree.CreateAction('A', @Dec_Success));
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Decorator Inverter');
+
+  tree.Root := tree.CreateForceSuccess('ForceSuccess', tree.CreateAction('A', @Dec_Failure));
+  _Assert(tree.Tick() = EBTStatus.Success, 'Decorator ForceSuccess');
+
+  tree.Free();
+end;
+
+procedure Test_Decorator_Repetition(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  i: Integer;
+begin
+  tree.Setup('RepetitionTest');
+  tree.SetDebugLevel(dLevel);
+
+  g_DecoratorCounter := 0;
+  tree.Root := tree.CreateRetry('RetryNode', tree.CreateAction('Failing', @Dec_Failure), 3);
+  for i := 1 to 3 do
+    _Assert(tree.Tick() = EBTStatus.Running, 'Retry should be running');
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Retry should fail after max retries');
+  _Assert(g_DecoratorCounter = 4, 'Retry task should run 4 times');
+
+  g_DecoratorCounter := 0;
+  tree.Root := tree.CreateRepeater('RepeaterNode', tree.CreateAction('Success', @Dec_Success), 3);
+  for i := 1 to 2 do
+    _Assert((tree.Tick() = EBTStatus.Running), 'Repeater should be running');
+  _Assert((tree.Tick() = EBTStatus.Success), 'Repeater should succeed on 3rd run');
+  _Assert(g_DecoratorCounter = 3, 'Repeater task should run 3 times');
+
+  tree.Free();
+end;
+
+procedure Test_Decorator_Time(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('TimeDecoratorTest');
+  tree.SetDebugLevel(dLevel);
+  
+  g_SlowTaskRunning := False;
+  
+  tree.Root := tree.CreateTimeout('TimeoutFail', tree.CreateAction('Slow', @Dec_NonBlockingSlow), 50);
+  
+  repeat
+    status := tree.Tick();
+  until status <> EBTStatus.Running;
+  
+  _Assert(status = EBTStatus.Failure, 'Timeout should fail on slow task');
+  tree.Free();
+end;
+
+function Std_CountingAction(): EBTStatus;
+begin
+  Inc(g_StandardCounter);
+  if g_StandardCounter < 3 then
+    Result := EBTStatus.Failure
+  else
+    Result := EBTStatus.Success;
+end;
+
+function Std_FailingAction(): EBTStatus;
+begin
+  Inc(g_StandardCounter);
+  if g_StandardCounter > 2 then
+    Result := EBTStatus.Failure
+  else
+    Result := EBTStatus.Success;
+end;
+
+function Std_AlwaysSuccess(): EBTStatus;
+begin
+  Result := EBTStatus.Success;
+end;
+
+function Std_AlwaysFailure(): EBTStatus;
+begin
+  Result := EBTStatus.Failure;
+end;
+
+procedure Test_RepeatUntil_Nodes(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  actionNode, repeatNode: TBTNodeHandle;
+  status: EBTStatus;
+  i: Integer;
+begin
+  tree.Setup('RepeatUntilTest');
+  tree.SetDebugLevel(dLevel);
+
+  g_StandardCounter := 0;
+  actionNode := tree.CreateAction('CountingAction', @Std_CountingAction);
+  repeatNode := tree.CreateRepeatUntilSuccess('RepeatUntilSuccess', actionNode);
+  tree.Root := repeatNode;
+
+  for i := 1 to 5 do
+  begin
+    status := tree.Tick();
+    if status = EBTStatus.Success then
+      Break;
+    _Assert(status = EBTStatus.Running, 'RepeatUntilSuccess should return Running until child succeeds');
+  end;
+  _Assert(status = EBTStatus.Success, 'RepeatUntilSuccess should eventually succeed');
+  _Assert(g_StandardCounter = 3, 'RepeatUntilSuccess should run child 3 times');
+
+  g_StandardCounter := 0;
+  actionNode := tree.CreateAction('FailingAction', @Std_FailingAction);
+  repeatNode := tree.CreateRepeatUntilFailure('RepeatUntilFailure', actionNode);
+  tree.Root := repeatNode;
+
+  for i := 1 to 5 do
+  begin
+    status := tree.Tick();
+    if status = EBTStatus.Success then
+      Break;
+    _Assert(status = EBTStatus.Running, 'RepeatUntilFailure should return Running until child fails');
+  end;
+  _Assert(status = EBTStatus.Success, 'RepeatUntilFailure should eventually succeed');
+  _Assert(g_StandardCounter = 3, 'RepeatUntilFailure should run child 3 times');
+
+  tree.Free();
+end;
+
+procedure Test_Delay_Node(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  delayNode: TBTNodeHandle;
+  status: EBTStatus;
+  startTime: Int64;
+  i: Integer;
+begin
+  tree.Setup('DelayTest');
+  tree.SetDebugLevel(dLevel);
+
+  delayNode := tree.CreateDelay('DelayTest', 100);
+  tree.Root := delayNode;
+
+  startTime := Time();
+  for i := 1 to 10 do
+  begin
+    status := tree.Tick();
+    if status = EBTStatus.Success then
+      Break;
+    _Assert(status = EBTStatus.Running, 'Delay should return Running until time elapsed');
+    Sleep(50);
+  end;
+  _Assert(status = EBTStatus.Success, 'Delay should succeed after timeout');
+  _Assert((Time() - startTime) >= 100, 'Delay should wait at least the specified time');
+
+  tree.Free();
+end;
+
+procedure Test_Static_Condition_Nodes(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  alwaysTrueNode, alwaysFalseNode: TBTNodeHandle;
+begin
+  tree.Setup('StaticConditionTest');
+  tree.SetDebugLevel(dLevel);
+
+  alwaysTrueNode := tree.CreateSuccess('Success');
+  tree.Root := alwaysTrueNode;
+  _Assert(tree.Tick() = EBTStatus.Success, 'Success should always return Success');
+  _Assert(tree.Tick() = EBTStatus.Success, 'Success should consistently return Success');
+
+  alwaysFalseNode := tree.CreateFailure('Failure');
+  tree.Root := alwaysFalseNode;
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Failure should always return Failure');
+  _Assert(tree.Tick() = EBTStatus.Failure, 'Failure should consistently return Failure');
+
+  tree.Free();
+end;
+
+procedure Test_Probability_Node(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  probNode: TBTNodeHandle;
+  successCount, i: Integer;
+begin
+  tree.Setup('ProbabilityTest');
+  tree.SetDebugLevel(dLevel);
+
+  probNode := tree.CreateProbability('AlwaysSucceed', 1.0);
+  tree.Root := probNode;
+  for i := 1 to 5 do
+    _Assert(tree.Tick() = EBTStatus.Success, 'Probability 1.0 should always succeed');
+
+  probNode := tree.CreateProbability('NeverSucceed', 0.0);
+  tree.Root := probNode;
+  for i := 1 to 5 do
+    _Assert(tree.Tick() = EBTStatus.Failure, 'Probability 0.0 should always fail');
+
+  probNode := tree.CreateProbability('Probability70', 0.7);
+  tree.Root := probNode;
+  successCount := 0;
+  for i := 1 to 100 do
+  begin
+    if tree.Tick() = EBTStatus.Success then
+      Inc(successCount);
+  end;
+  _Assert((successCount >= 60) and (successCount <= 80), 'Probability 0.7 should succeed roughly 70% of time');
+
+  tree.Free();
+end;
+
+procedure Test_Convenience_Aliases(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  actionNode, decoratorNode: TBTNodeHandle;
+begin
+  tree.Setup('ConvenienceAliasTest');
+  tree.SetDebugLevel(dLevel);
+
+  actionNode := tree.CreateAction('TestAction', @Std_AlwaysFailure);
+
+  decoratorNode := tree.CreateForceSuccess('ForceSuccess', actionNode);
+  tree.Root := decoratorNode;
+  _Assert(tree.Tick() = EBTStatus.Success, 'CreateForceSuccess should force Success result');
+
+  actionNode := tree.CreateAction('TestAction2', @Std_AlwaysSuccess);
+  decoratorNode := tree.CreateForceFailure('ForceFailure', actionNode);
+  tree.Root := decoratorNode;
+  _Assert(tree.Tick() = EBTStatus.Failure, 'CreateForceFailure should force Failure result');
+
+  tree.Free();
+end;
+
+procedure Test_Standard_Node_Integration(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  delayNode, probNode, staticNode: TBTNodeHandle;
+  selectorNode: TBTNodeHandle;
+  status: EBTStatus;
+begin
+  tree.Setup('StandardNodeIntegrationTest');
+  tree.SetDebugLevel(dLevel);
+
+  delayNode := tree.CreateDelay('ShortDelay', 50);
+  probNode := tree.CreateProbability('HighChance', 0.9);
+  staticNode := tree.CreateSuccess('Fallback');
+
+  selectorNode := tree.CreateSelector('StandardSelector', [delayNode, probNode, staticNode]);
+  tree.Root := selectorNode;
+
+  status := tree.Tick();
+  Sleep(60);
+  if status = EBTStatus.Running then
+    status := tree.Tick();
+  
+  _Assert(status = EBTStatus.Success, 'Standard node integration should work in composites');
+
+  tree.Free();
+end;
+
+procedure RunNodeExecutionTests(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+begin
+  WriteLn('Running Node Execution Tests...');
+  
+  Test_Composite_Sequence(dLevel);
+  Test_Composite_Selector(dLevel);
+  Test_Composite_Advanced(dLevel);
+  
+  Test_Decorator_Logic(dLevel);
+  Test_Decorator_Repetition(dLevel);
+  Test_Decorator_Time(dLevel);
+  
+  Test_RepeatUntil_Nodes(dLevel);
+  Test_Delay_Node(dLevel);
+  Test_Static_Condition_Nodes(dLevel);
+  Test_Probability_Node(dLevel);
+  Test_Convenience_Aliases(dLevel);
+  Test_Standard_Node_Integration(dLevel);
+  
+  WriteLn('...Node Execution Tests Passed.');
+end;

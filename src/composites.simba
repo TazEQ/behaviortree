@@ -1,0 +1,528 @@
+(*
+## Composites
+Composite nodes for behavior trees.
+
+Selector nodes execute children until one succeeds (OR logic).
+Sequence nodes execute children until one fails (AND logic).
+Parallel nodes execute all children simultaneously.
+*)
+
+{$DEFINE WL_BEHAVIORTREE_COMPOSITES_INCLUDED}
+
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+(*
+### TBehaviorTree.CreateSelector
+```pascal
+function TBehaviorTree.CreateSelector(Name: String; Children: TBTNodeHandleArray = []; HasMemory: Boolean = False): TBTNodeHandle;
+```
+Creates a selector that tries children until one succeeds.
+
+Example:
+```pascal
+Selector := MyTree.CreateSelector('Combat', [Attack, Defend, Flee]);
+Selector := MyTree.CreateSelector('Empty Selector'); // Empty selector
+```
+*)
+function TBehaviorTree.CreateSelector(Name: String; Children: TBTNodeHandleArray = []; HasMemory: Boolean = False): TBTNodeHandle;
+var
+  Node: ^TBTCompositeNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Selector, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  Node^.HasMemory := HasMemory;
+  Result.NodeType := EBTNodeType.Selector;
+end;
+
+(*
+### TBehaviorTree.CreateSequence
+```pascal
+function TBehaviorTree.CreateSequence(Name: String; Children: TBTNodeHandleArray = []; HasMemory: Boolean = False): TBTNodeHandle;
+```
+Creates a sequence that executes children until one fails.
+
+Example:
+```pascal
+Sequence := MyTree.CreateSequence('Attack Combo', [Aim, Fire, Reload]);
+Sequence := MyTree.CreateSequence('Empty Sequence'); // Empty sequence
+```
+*)
+function TBehaviorTree.CreateSequence(Name: String; Children: TBTNodeHandleArray = []; HasMemory: Boolean = False): TBTNodeHandle;
+var
+  Node: ^TBTCompositeNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.Sequence, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  Node^.HasMemory := HasMemory;
+  Result.NodeType := EBTNodeType.Sequence;
+end;
+
+(*
+### TBehaviorTree.CreateRandomSelector
+```pascal
+function TBehaviorTree.CreateRandomSelector(Name: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+```
+Creates a selector that randomly picks one child each tick.
+
+Example:
+```pascal
+RandomBehavior := MyTree.CreateRandomSelector('Random Patrol', [Left, Right, Center]);
+RandomBehavior := MyTree.CreateRandomSelector('Empty Random'); // Empty random selector
+```
+*)
+function TBehaviorTree.CreateRandomSelector(Name: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+var
+  Node: ^TBTCompositeNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.RandomSelector, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  Result.NodeType := EBTNodeType.RandomSelector;
+end;
+
+(*
+### TBehaviorTree.CreateWeightedSelector
+```pascal
+function TBehaviorTree.CreateWeightedSelector(Name: String; Children: TBTNodeHandleArray = []; Weights: TSingleArray): TBTNodeHandle;
+```
+Creates a selector that picks children based on weights.
+
+Example:
+```pascal
+// 70% attack, 20% defend, 10% flee
+WeightedCombat := MyTree.CreateWeightedSelector('Combat', [Attack, Defend, Flee], [0.7, 0.2, 0.1]);
+WeightedCombat := MyTree.CreateWeightedSelector('Empty Weighted', [], [1.0]); // Empty weighted selector
+```
+*)
+function TBehaviorTree.CreateWeightedSelector(Name: String; Children: TBTNodeHandleArray = []; Weights: TSingleArray): TBTNodeHandle;
+var
+  Node: ^TBTWeightedSelectorNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.WeightedSelector, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  Node^.Weights := Weights;
+  if (Length(Children) > 0) and (Length(Weights) <> Length(Children)) then
+    Self.SetError(EBTErrorType.InvalidNode, 'WeightedSelector weights count must match children count', Name);
+  Result.NodeType := EBTNodeType.WeightedSelector;
+end;
+
+(*
+### TBehaviorTree.CreateBlackboardSelector
+```pascal
+function TBehaviorTree.CreateBlackboardSelector(Name: String; Key: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+```
+Creates a selector that chooses a child based on blackboard value.
+
+Example:
+```pascal
+// Blackboard value 'State' determines which child to run
+StateSelector := MyTree.CreateBlackboardSelector('State Machine', 'State', [Idle, Combat, Explore]);
+StateSelector := MyTree.CreateBlackboardSelector('Empty State', 'State', []); // Empty blackboard selector
+```
+*)
+function TBehaviorTree.CreateBlackboardSelector(Name: String; Key: String; Children: TBTNodeHandleArray = []): TBTNodeHandle;
+var
+  Node: ^TBTBlackboardSelectorNode;
+  KeyCheck: String;
+begin
+  KeyCheck := Self.Blackboard._CheckKey(Key);
+  if KeyCheck <> '' then
+    WriteLn(Format('[BT WARNING] BlackboardSelector "%s": %s', [Name, KeyCheck]));
+  
+  Node := Self._CreateNode(EBTNodeType.BlackboardSelector, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  Node^.BlackboardKey := Key;
+  Result.NodeType := EBTNodeType.BlackboardSelector;
+end;
+
+(*
+### TBehaviorTree.CreateParallelSelector
+```pascal
+function TBehaviorTree.CreateParallelSelector(Name: String; Children: TBTNodeHandleArray = []; TimeoutMS: Integer = 0): TBTNodeHandle;
+```
+Creates a parallel selector that succeeds when any child succeeds.
+
+Example:
+```pascal
+ParallelSearch := MyTree.CreateParallelSelector('Search', [SearchLeft, SearchRight]);
+ParallelSearch := MyTree.CreateParallelSelector('Empty Parallel'); // Empty parallel selector
+```
+*)
+function TBehaviorTree.CreateParallelSelector(Name: String; Children: TBTNodeHandleArray = []; TimeoutMS: Integer = 0): TBTNodeHandle;
+var
+  Node: ^TBTParallelNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.ParallelSelector, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  if TimeoutMS > 0 then
+    Node^.ParallelTimeoutMS := TimeoutMS
+  else
+    Node^.ParallelTimeoutMS := Self.DefaultParallelTimeoutMS;
+  if not Self.ParallelEnabled then
+  begin
+    Self.ParallelEnabled := True;
+    Self.ThreadManager.Init(0, EDebugLevel.NONE);
+  end;
+  Result.NodeType := EBTNodeType.ParallelSelector;
+end;
+
+(*
+### TBehaviorTree.CreateParallelSequence
+```pascal
+function TBehaviorTree.CreateParallelSequence(Name: String; Children: TBTNodeHandleArray = []; TimeoutMS: Integer = 0): TBTNodeHandle;
+```
+Creates a parallel sequence that succeeds when all children succeed.
+
+Example:
+```pascal
+ParallelPrep := MyTree.CreateParallelSequence('Prep', [LoadWeapon, AimTarget, CheckAmmo]);
+ParallelPrep := MyTree.CreateParallelSequence('Empty Parallel Seq'); // Empty parallel sequence
+```
+*)
+function TBehaviorTree.CreateParallelSequence(Name: String; Children: TBTNodeHandleArray = []; TimeoutMS: Integer = 0): TBTNodeHandle;
+var
+  Node: ^TBTParallelNode;
+begin
+  Node := Self._CreateNode(EBTNodeType.ParallelSequence, Result.Index);
+  Node^.Base.Name := Name;
+  Node^.Children := Children;
+  if TimeoutMS > 0 then
+    Node^.ParallelTimeoutMS := TimeoutMS
+  else
+    Node^.ParallelTimeoutMS := Self.DefaultParallelTimeoutMS;
+  if not Self.ParallelEnabled then
+  begin
+    Self.ParallelEnabled := True;
+    Self.ThreadManager.Init(0, EDebugLevel.NONE);
+  end;
+  Result.NodeType := EBTNodeType.ParallelSequence;
+end;
+
+// Selects a weighted child based on probability distribution
+function TBehaviorTree._PickWeightedChild(Handle: TBTNodeHandle): Integer;
+var
+  i: Integer;
+  TotalWeight, RandomValue, CurrentWeight: Single;
+  Node: ^TBTWeightedSelectorNode;
+begin
+  Result := -1;
+  Node := @Self.WeightedSelectorNodes[Handle.Index];
+  if (Length(Node^.Weights) = 0) then Exit;
+  TotalWeight := 0.0;
+  for i := 0 to High(Node^.Weights) do
+    TotalWeight := TotalWeight + Node^.Weights[i];
+  if TotalWeight <= 0.0 then Exit;
+  RandomValue := Random() * TotalWeight;
+  CurrentWeight := 0.0;
+  for i := 0 to High(Node^.Weights) do
+  begin
+    CurrentWeight := CurrentWeight + Node^.Weights[i];
+    if RandomValue < CurrentWeight then
+    begin
+      Result := i;
+      Break;
+    end;
+  end;
+end;
+
+// Executes composite nodes (selector, sequence, random selector)
+function TBehaviorTree._ExecuteComposite(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  i, StartIndex: Integer;
+  ChildStatus: EBTStatus;
+  CompositeNode: ^TBTCompositeNode;
+  NodeState: ^TBTNodeState;
+begin
+  case Handle.NodeType of
+    EBTNodeType.Selector: CompositeNode := @Self.SelectorNodes[Handle.Index];
+    EBTNodeType.Sequence: CompositeNode := @Self.SequenceNodes[Handle.Index];
+    EBTNodeType.RandomSelector: CompositeNode := @Self.RandomSelectorNodes[Handle.Index];
+  end;
+  NodeState := @CompositeNode^.State;
+
+  if Handle.NodeType = EBTNodeType.RandomSelector then
+  begin
+    if Length(CompositeNode^.Children) > 0 then
+    begin
+      i := Random(Length(CompositeNode^.Children));
+      Result := Self._ExecuteNode(CompositeNode^.Children[i], Depth + 1);
+    end else Result := EBTStatus.Failure;
+    Exit;
+  end;
+
+  StartIndex := 0;
+  if CompositeNode^.HasMemory and (NodeState^.RunningChildIndex > -1) then
+    StartIndex := NodeState^.RunningChildIndex;
+
+  for i := StartIndex to High(CompositeNode^.Children) do
+  begin
+    ChildStatus := Self._ExecuteNode(CompositeNode^.Children[i], Depth + 1);
+    if (Handle.NodeType = EBTNodeType.Selector) and (ChildStatus <> EBTStatus.Failure) then
+    begin
+      if ChildStatus = EBTStatus.Running then NodeState^.RunningChildIndex := i else NodeState^.RunningChildIndex := -1;
+      Exit(ChildStatus);
+    end;
+    if (Handle.NodeType = EBTNodeType.Sequence) and (ChildStatus <> EBTStatus.Success) then
+    begin
+      if ChildStatus = EBTStatus.Running then NodeState^.RunningChildIndex := i else NodeState^.RunningChildIndex := -1;
+      Exit(ChildStatus);
+    end;
+  end;
+  NodeState^.RunningChildIndex := -1;
+  if Handle.NodeType = EBTNodeType.Selector then Result := EBTStatus.Failure else Result := EBTStatus.Success;
+end;
+
+// Executes weighted selector nodes by picking a child based on weights
+function TBehaviorTree._ExecuteWeightedSelector(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  i: Integer;
+  WSNode: ^TBTWeightedSelectorNode;
+begin
+  WSNode := @Self.WeightedSelectorNodes[Handle.Index];
+  if Length(WSNode^.Children) > 0 then
+  begin
+    i := Self._PickWeightedChild(Handle);
+    if (i >= 0) then
+      Result := Self._ExecuteNode(WSNode^.Children[i], Depth + 1)
+    else
+      Result := EBTStatus.Failure;
+  end else
+    Result := EBTStatus.Failure;
+end;
+
+// Executes blackboard selector nodes by using blackboard value as child index
+function TBehaviorTree._ExecuteBlackboardSelector(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  i: Integer;
+  BSNode: ^TBTBlackboardSelectorNode;
+begin
+  BSNode := @Self.BlackboardSelectorNodes[Handle.Index];
+  if (BSNode^.BlackboardKey <> '') and (Length(BSNode^.Children) > 0) then
+  begin
+    i := Self.Blackboard.Get(BSNode^.BlackboardKey, -1);
+    if (i >= 0) and (i < Length(BSNode^.Children)) then
+      Result := Self._ExecuteNode(BSNode^.Children[i], Depth + 1)
+    else
+      Result := EBTStatus.Failure;
+  end else
+    Result := EBTStatus.Failure;
+end;
+
+// Executes a single child task in parallel execution
+procedure TBTParallelTaskExecutor.Execute();
+var
+  Status: EBTStatus;
+  ParallelNode: ^TBTParallelNode;
+begin
+  if (Self.Tree = nil) or (Self.NodeHandle.Index < 0) then Exit;
+
+  // Get the correct parallel node based on the handle's NodeType
+  if Self.NodeHandle.NodeType = EBTNodeType.ParallelSelector then
+    ParallelNode := @Self.Tree^.ParallelSelectorNodes[Self.NodeHandle.Index]
+  else if Self.NodeHandle.NodeType = EBTNodeType.ParallelSequence then
+    ParallelNode := @Self.Tree^.ParallelSequenceNodes[Self.NodeHandle.Index]
+  else
+    Exit;
+
+  if (Self.ChildIndex > High(ParallelNode^.Children)) or (ParallelNode^.Children[Self.ChildIndex].Index < 0) then
+    Status := EBTStatus.Failure
+  else
+    Status := Self.Tree^._ExecuteNode(ParallelNode^.Children[Self.ChildIndex], Self.Depth);
+
+  if Assigned(@Self.Tree^.Lock) then
+  begin
+    Self.Tree^.Lock.Enter();
+    try
+      ParallelNode^.ParallelResults[Self.ChildIndex] := Status;
+      ParallelNode^.ParallelCompleted[Self.ChildIndex] := True;
+    finally
+      Self.Tree^.Lock.Leave();
+    end;
+  end else
+  begin
+    ParallelNode^.ParallelResults[Self.ChildIndex] := Status;
+    ParallelNode^.ParallelCompleted[Self.ChildIndex] := True;
+  end;
+end;
+
+// Handles parallel node execution by managing concurrent child tasks
+function TBehaviorTree._HandleParallelNode(Handle: TBTNodeHandle; Depth: Integer): EBTStatus;
+var
+  i, ChildCount, CompletedCount, SuccessCount, FailureCount: Integer;
+  ParallelNode: ^TBTParallelNode;
+  TaskID: String;
+begin
+  if Handle.NodeType = EBTNodeType.ParallelSelector then
+    ParallelNode := @Self.ParallelSelectorNodes[Handle.Index]
+  else
+    ParallelNode := @Self.ParallelSequenceNodes[Handle.Index];
+
+  ChildCount := Length(ParallelNode^.Children);
+
+  if ChildCount = 0 then
+  begin
+    if Handle.NodeType = EBTNodeType.ParallelSelector then
+      Exit(EBTStatus.Failure)
+    else 
+      Exit(EBTStatus.Success);
+  end;
+
+  if not ParallelNode^.ParallelTasksSubmitted then
+  begin
+    SetLength(ParallelNode^.ParallelResults, ChildCount);
+    SetLength(ParallelNode^.ParallelCompleted, ChildCount);
+    SetLength(ParallelNode^.Executors, ChildCount);
+    for i := 0 to ChildCount - 1 do
+    begin
+      ParallelNode^.ParallelCompleted[i] := False;
+      
+      ParallelNode^.Executors[i].Tree := @Self;
+      ParallelNode^.Executors[i].NodeHandle := Handle;
+      ParallelNode^.Executors[i].ChildIndex := i;
+      ParallelNode^.Executors[i].Depth := Depth + 1;
+      
+      TaskID := ParallelNode^.Base.Name + '-child-' + IntToStr(i) + '-' + IntToStr(Time());
+      Self.ThreadManager.Submit(TaskID, @ParallelNode^.Executors[i].Execute, 0, True);
+    end;
+    
+    ParallelNode^.ParallelTasksSubmitted := True;
+    ParallelNode^.ParallelStartTime := Time();
+    Result := EBTStatus.Running;
+    Exit;
+  end;
+
+  CompletedCount := 0;
+  SuccessCount := 0;
+  FailureCount := 0;
+  
+  if Assigned(@Self.Lock) then
+  begin
+    Self.Lock.Enter();
+    try
+      for i := 0 to ChildCount - 1 do
+      begin
+        if ParallelNode^.ParallelCompleted[i] then
+        begin
+          Inc(CompletedCount);
+          case ParallelNode^.ParallelResults[i] of
+            EBTStatus.Success: Inc(SuccessCount);
+            EBTStatus.Failure: Inc(FailureCount);
+          end;
+        end;
+      end;
+    finally
+      Self.Lock.Leave();
+    end;
+  end else
+  begin
+    for i := 0 to ChildCount - 1 do
+    begin
+      if ParallelNode^.ParallelCompleted[i] then
+      begin
+        Inc(CompletedCount);
+        case ParallelNode^.ParallelResults[i] of
+          EBTStatus.Success: Inc(SuccessCount);
+          EBTStatus.Failure: Inc(FailureCount);
+        end;
+      end;
+    end;
+  end;
+
+  if (ParallelNode^.ParallelTimeoutMS > 0) and ((Time() - ParallelNode^.ParallelStartTime) >= ParallelNode^.ParallelTimeoutMS) then
+  begin
+    ParallelNode^.ParallelTasksSubmitted := False;
+    Result := EBTStatus.Failure;
+    Exit;
+  end;
+
+  if (Handle.NodeType = EBTNodeType.ParallelSelector) and (SuccessCount > 0) then
+  begin
+    ParallelNode^.ParallelTasksSubmitted := False;
+    Result := EBTStatus.Success;
+    Exit;
+  end;
+
+  if (Handle.NodeType = EBTNodeType.ParallelSequence) and (FailureCount > 0) then
+  begin
+    ParallelNode^.ParallelTasksSubmitted := False;
+    Result := EBTStatus.Failure;
+    Exit;
+  end;
+
+  if CompletedCount < ChildCount then
+  begin
+    Result := EBTStatus.Running;
+    Exit;
+  end;
+  
+  if Handle.NodeType = EBTNodeType.ParallelSelector then
+    Result := EBTStatus.Failure
+  else
+    Result := EBTStatus.Success;
+
+  ParallelNode^.ParallelTasksSubmitted := False;
+end; 
+
+(*
+### TBehaviorTree.AddChild
+```pascal
+procedure TBehaviorTree.AddChild(Parent: TBTNodeHandle; Child: TBTNodeHandle);
+```
+Adds a child to an existing composite node.
+
+Example:
+```pascal
+MakeSeq := MyTree.CreateSequence('Make Product');
+MyTree.AddChild(MakeSeq, MyTree.CreateCondition('Have Materials?', @Self.HasItems));
+MyTree.AddChild(MakeSeq, MyTree.CreateAction('Do Make', @Self.DoMake));
+```
+*)
+procedure TBehaviorTree.AddChild(Parent: TBTNodeHandle; Child: TBTNodeHandle);
+var
+  Children: PBTNodeHandleArray;
+begin
+  Children := Self._GetNodeChildren(Parent);
+  if Children <> nil then
+  begin
+    SetLength(Children^, Length(Children^) + 1);
+    Children^[High(Children^)] := Child;
+  end;
+end;
+
+(*
+### TBehaviorTree.AddChildren
+```pascal
+procedure TBehaviorTree.AddChildren(Parent: TBTNodeHandle; NewChildren: TBTNodeHandleArray);
+```
+Adds multiple children to an existing composite node.
+
+Example:
+```pascal
+MakeSeq := MyTree.CreateSequence('Make Product');
+MyTree.AddChildren(MakeSeq, [
+  MyTree.CreateCondition('Have Materials?', @Self.HasItems),
+  MyTree.CreateAction('Do Make', @Self.DoMake)
+]);
+```
+*)
+procedure TBehaviorTree.AddChildren(Parent: TBTNodeHandle; NewChildren: TBTNodeHandleArray);
+var
+  Children: PBTNodeHandleArray;
+  i, StartIndex: Integer;
+begin
+  Children := Self._GetNodeChildren(Parent);
+  if Children <> nil then
+  begin
+    StartIndex := Length(Children^);
+    SetLength(Children^, StartIndex + Length(NewChildren));
+    for i := 0 to High(NewChildren) do
+      Children^[StartIndex + i] := NewChildren[i];
+  end;
+end; 

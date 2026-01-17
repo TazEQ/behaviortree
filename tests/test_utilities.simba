@@ -1,0 +1,183 @@
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+var
+  g_Counter: Integer;
+
+function g_AlwaysFail(): EBTStatus;
+begin
+  Inc(g_Counter);
+  Result := EBTStatus.Failure;
+end;
+
+function g_AlwaysSucceed(): EBTStatus;
+begin
+  Inc(g_Counter);
+  Result := EBTStatus.Success;
+end;
+
+procedure Test_Utilities_RepeatUntilSuccessMaxTries(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  RepeatNode: TBTNodeHandle;
+  Status: EBTStatus;
+begin
+  g_Counter := 0;
+  tree.Setup('Test Repeat Until Success MaxTries');
+  tree.SetDebugLevel(dLevel);
+  
+  // Test with MaxTries = 3
+  RepeatNode := tree.CreateRepeatUntilSuccess('Repeat Until Success', 
+    tree.CreateAction('Always Fail', @g_AlwaysFail), 3);
+  
+  tree.Root := RepeatNode;
+  
+  // Should fail after 3 attempts
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Running, 'First tick should be running');
+  _Assert(g_Counter = 1, 'Counter should be 1 after first tick');
+  
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Running, 'Second tick should be running');
+  _Assert(g_Counter = 2, 'Counter should be 2 after second tick');
+  
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Failure, 'Third tick should fail due to MaxTries');
+  _Assert(g_Counter = 3, 'Counter should be 3 after third tick');
+  
+  tree.Free();
+end;
+
+procedure Test_Utilities_RepeatUntilFailureMaxTries(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  RepeatNode: TBTNodeHandle;
+  Status: EBTStatus;
+begin
+  g_Counter := 0;
+  tree.Setup('Test Repeat Until Failure MaxTries');
+  tree.SetDebugLevel(dLevel);
+  
+  // Test with MaxTries = 2
+  RepeatNode := tree.CreateRepeatUntilFailure('Repeat Until Failure', 
+    tree.CreateAction('Always Succeed', @g_AlwaysSucceed), 2);
+  
+  tree.Root := RepeatNode;
+  
+  // Should fail after 2 attempts
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Running, 'First tick should be running');
+  _Assert(g_Counter = 1, 'Counter should be 1 after first tick');
+  
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Failure, 'Second tick should fail due to MaxTries');
+  _Assert(g_Counter = 2, 'Counter should be 2 after second tick');
+  
+  tree.Free();
+end;
+
+procedure Test_Utilities_RepeatUntilSuccessUnlimited(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  RepeatNode: TBTNodeHandle;
+  Status: EBTStatus;
+begin
+  g_Counter := 0;
+  tree.Setup('Test Repeat Until Success Unlimited');
+  tree.SetDebugLevel(dLevel);
+  
+  // Test with MaxTries = -1 (unlimited)
+  RepeatNode := tree.CreateRepeatUntilSuccess('Repeat Until Success', 
+    tree.CreateAction('Always Fail', @g_AlwaysFail), -1);
+  
+  tree.Root := RepeatNode;
+  
+  // Should keep running indefinitely
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Running, 'Should be running');
+  _Assert(g_Counter = 1, 'Counter should be 1');
+  
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Running, 'Should still be running');
+  _Assert(g_Counter = 2, 'Counter should be 2');
+  
+  tree.Free();
+end;
+
+procedure Test_Utilities_EdgeCases(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  RepeatNode: TBTNodeHandle;
+  Status: EBTStatus;
+  RemainingTries: Integer;
+begin
+  g_Counter := 0;
+  tree.Setup('Test Edge Cases');
+  tree.SetDebugLevel(dLevel);
+  
+  // Test MaxTries = 0 (should fail immediately)
+  RepeatNode := tree.CreateRepeatUntilSuccess('Repeat Until Success', 
+    tree.CreateAction('Always Fail', @g_AlwaysFail), 0);
+  
+  tree.Root := RepeatNode;
+  
+  Status := tree.Tick();
+  _Assert(Status = EBTStatus.Failure, 'MaxTries = 0 should fail immediately');
+  _Assert(g_Counter = 0, 'Counter should be 0 (child not executed)');
+  
+  tree.Free();
+  
+  // Test GetRemainingTries helper with practical examples
+  g_Counter := 0;
+  tree.Setup('Test GetRemainingTries');
+  tree.SetDebugLevel(dLevel);
+  
+  RepeatNode := tree.CreateRepeatUntilSuccess('Door Unlock', 
+    tree.CreateAction('Try Unlock', @g_AlwaysFail), 5);
+  
+  tree.Root := RepeatNode;
+  
+  // Test initial state
+  RemainingTries := tree.GetRemainingTries(RepeatNode);
+  _Assert(RemainingTries = 5, 'Initial remaining tries should be 5');
+  
+  // Test after first attempt
+  tree.Tick();
+  RemainingTries := tree.GetRemainingTries(RepeatNode);
+  _Assert(RemainingTries = 4, 'Remaining tries should be 4 after first attempt');
+  
+  // Test after multiple attempts
+  tree.Tick();
+  tree.Tick();
+  RemainingTries := tree.GetRemainingTries(RepeatNode);
+  _Assert(RemainingTries = 2, 'Remaining tries should be 2 after 3 attempts');
+  
+  // Test unlimited tries
+  tree.Free();
+  g_Counter := 0;
+  tree.Setup('Test Unlimited Tries');
+  tree.SetDebugLevel(dLevel);
+  
+  RepeatNode := tree.CreateRepeatUntilSuccess('Infinite Retry', 
+    tree.CreateAction('Always Fail', @g_AlwaysFail), -1);
+  
+  tree.Root := RepeatNode;
+  
+  RemainingTries := tree.GetRemainingTries(RepeatNode);
+  _Assert(RemainingTries = -1, 'Unlimited tries should return -1');
+  
+  tree.Free();
+end;
+
+procedure RunUtilitiesTests(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+begin
+  WriteLn('Running Utilities Tests...');
+  
+  Test_Utilities_RepeatUntilSuccessMaxTries(dLevel);
+  Test_Utilities_RepeatUntilFailureMaxTries(dLevel);
+  Test_Utilities_RepeatUntilSuccessUnlimited(dLevel);
+  Test_Utilities_EdgeCases(dLevel);
+  
+  WriteLn('All utilities tests passed!');
+end;

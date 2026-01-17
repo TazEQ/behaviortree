@@ -1,0 +1,459 @@
+{$IFNDEF WL_BEHAVIORTREE_INCLUDED}
+  {$INCLUDE_ONCE ../behaviortree.simba}
+{$ENDIF}
+
+function TickUntilDone(var tree: TBehaviorTree; TimeoutMS: Integer = 2000): EBTStatus;
+var
+  Status: EBTStatus;
+  StartTime: Int64;
+begin
+  StartTime := Time();
+  repeat
+    Status := tree.Tick();
+    if Status <> EBTStatus.Running then
+      Exit(Status);
+    Sleep(10);
+  until (Time() - StartTime) >= TimeoutMS;
+  Result := EBTStatus.Failure;
+end;
+
+function Par_ShortSuccess(): EBTStatus; begin Sleep(50); Result := EBTStatus.Success; end;
+function Par_LongSuccess(): EBTStatus;  begin Sleep(200); Result := EBTStatus.Success; end;
+function Par_Failure(): EBTStatus;      begin Result := EBTStatus.Failure; end;
+
+type
+  TIncrementer = record
+    Tree: PBehaviorTree;
+  end;
+
+function TIncrementer.Execute(): EBTStatus;
+var
+  i, val: Integer;
+begin
+  for i := 1 to 10 do
+  begin
+    Self.Tree^.Lock.Enter();
+    val := Self.Tree^.Blackboard.Get('Counter', 0);
+    Self.Tree^.Blackboard.Put('Counter', val + 1);
+    Self.Tree^.Lock.Leave();
+    Sleep(Random(1, 5));
+  end;
+  Result := EBTStatus.Success;
+end;
+
+procedure Test_Parallel_Logic(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+begin
+  tree.Setup('ParallelLogicTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root := tree.CreateParallelSelector('PSel-Succeed', [tree.CreateAction('F',@Par_Failure), tree.CreateAction('S',@Par_ShortSuccess)], 1000);
+  _Assert(TickUntilDone(tree) = EBTStatus.Success, 'PSel should succeed if one child succeeds');
+
+  tree.Root := tree.CreateParallelSelector('PSel-Fail', [tree.CreateAction('F1',@Par_Failure), tree.CreateAction('F2',@Par_Failure)], 1000);
+  _Assert(TickUntilDone(tree) = EBTStatus.Failure, 'PSel should fail if all children fail');
+
+  tree.Root := tree.CreateParallelSequence('PSeq-Succeed', [tree.CreateAction('S1',@Par_ShortSuccess), tree.CreateAction('S2',@Par_ShortSuccess)], 1000);
+  _Assert(TickUntilDone(tree) = EBTStatus.Success, 'PSeq should succeed if all children succeed');
+
+  tree.Root := tree.CreateParallelSequence('PSeq-Fail', [tree.CreateAction('S',@Par_ShortSuccess), tree.CreateAction('F',@Par_Failure)], 1000);
+  _Assert(TickUntilDone(tree) = EBTStatus.Failure, 'PSeq should fail if one child fails');
+
+  tree.Root := tree.CreateParallelSequence('PSeq-Timeout', [tree.CreateAction('Long',@Par_LongSuccess)], 100);
+  _Assert(TickUntilDone(tree) = EBTStatus.Failure, 'PSeq should fail on timeout');
+
+  tree.Free();
+end;
+
+procedure Test_Parallel_Concurrency(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  inc1, inc2, inc3: TIncrementer;
+  NumTasks, ExpectedCount: Integer;
+begin
+  tree.Setup('ParallelConcurrencyTest');
+  tree.SetDebugLevel(dLevel);
+  tree.Blackboard.Put('Counter', 0);
+
+  NumTasks := 3;
+  ExpectedCount := NumTasks * 10;
+
+  inc1.Tree := @tree;
+  inc2.Tree := @tree;
+  inc3.Tree := @tree;
+
+  tree.Root := tree.CreateParallelSequence('PSeq-Concurrent', [
+    tree.CreateAction('Inc1', @inc1.Execute),
+    tree.CreateAction('Inc2', @inc2.Execute),
+    tree.CreateAction('Inc3', @inc3.Execute)
+  ], 5000);
+
+  _Assert(TickUntilDone(tree) = EBTStatus.Success, 'Concurrency test sequence should succeed');
+  _Assert(tree.Blackboard.Get('Counter', 0) = ExpectedCount, 'Counter should be fully incremented by all tasks');
+  
+  tree.Free();
+end;
+
+var
+  g_EventTestCounter: Integer;
+
+function Event_SuccessAction(): EBTStatus; 
+begin 
+  Inc(g_EventTestCounter); 
+  Result := EBTStatus.Success; 
+end;
+
+procedure Test_WaitForEventNode_Basic(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('WaitForEventTest');
+  tree.SetDebugLevel(dLevel);
+  g_EventTestCounter := 0;
+
+  tree.Root := tree.CreateSequence('WaitSeq', [
+    tree.CreateWaitForEvent('WaitForDamage', 'DamageTaken'),
+    tree.CreateAction('Response', @Event_SuccessAction)
+  ]);
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Event: WaitForEvent should return Running initially');
+  _Assert(g_EventTestCounter = 0, 'Event: Response action should not execute yet');
+
+  tree.Blackboard.Put('DamageTaken', 25);
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Event: Should succeed after receiving event');
+  _Assert(g_EventTestCounter = 1, 'Event: Response action should execute after event');
+
+  tree.Free();
+end;
+
+procedure Test_BroadcastEventNode_Basic(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('BroadcastEventTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root := tree.CreateBroadcastEvent('FireWeaponNode', 'FireWeapon', 'Damage: 15');
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Event: BroadcastEvent node should succeed');
+  _Assert(tree.Blackboard.HasKey('FireWeapon'), 'Event: Blackboard should have event key');
+  _Assert(String(tree.Blackboard.Get('FireWeapon')) = 'Damage: 15', 'Event: Blackboard should have correct event data');
+
+  tree.Free();
+end;
+
+procedure Test_EventConditionNode_Basic(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('EventConditionTest');
+  tree.SetDebugLevel(dLevel);
+
+  tree.Root := tree.CreateEventCondition('CheckEvent', 'SomeEvent');
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Event: EventCondition should fail if event not on blackboard');
+
+  tree.Blackboard.Put('SomeEvent', 'test data');
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Event: EventCondition should succeed after event exists');
+
+  tree.Root := tree.CreateEventCondition('ConsumeEvent', 'SomeEvent', True);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Event: Should succeed and consume event');
+  _Assert(not tree.Blackboard.HasKey('SomeEvent'), 'Event: Key should be removed from blackboard after consumption');
+
+  tree.Free();
+end;
+
+procedure Test_WaitForEvent_FindsHistorical(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+begin
+  tree.Setup('WaitForEventHistoryTest');
+  tree.SetDebugLevel(dLevel);
+  g_EventTestCounter := 0;
+
+  tree.Blackboard.Put('PreBroadcastEvent', 'early data');
+  
+  tree.Root := tree.CreateSequence('HistoryCheckSeq', [
+    tree.CreateWaitForEvent('WaitForPreEvent', 'PreBroadcastEvent'),
+    tree.CreateAction('Response', @Event_SuccessAction)
+  ]);
+
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Event: WaitForEvent should succeed immediately if event key already exists');
+  _Assert(g_EventTestCounter = 1, 'Event: Response action should execute when event found');
+
+  tree.Free();
+end;
+
+var
+  g_PriorityCounter: Integer;
+  g_PriorityTree: PBehaviorTree;
+
+function Priority_SlowAction(): EBTStatus;
+begin
+  Inc(g_PriorityCounter);
+  if g_PriorityCounter < 3 then
+    Result := EBTStatus.Running
+  else
+    Result := EBTStatus.Success;
+end;
+
+function Priority_CheckTestEvent(): Boolean;
+begin
+  Result := g_PriorityTree^.Blackboard.HasKey('test_event');
+end;
+
+function Priority_CheckUrgentEvent(): Boolean;
+begin
+  Result := g_PriorityTree^.Blackboard.HasKey('urgent_event');
+end;
+
+procedure Test_Priority_NormalEvent(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+  checkNode, slowNode: TBTNodeHandle;
+begin
+  tree.Setup('NormalEventTest');
+  tree.SetDebugLevel(dLevel);
+  g_PriorityCounter := 0;
+  g_PriorityTree := @tree;
+  
+  checkNode := tree.CreateCondition('CheckEvent', @Priority_CheckTestEvent);
+  slowNode := tree.CreateAction('SlowAction', @Priority_SlowAction);
+  tree.Root := tree.CreateSelector('Root', [checkNode, slowNode]);
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Priority Normal: Should start running slow action');
+  
+  tree.TriggerEvent('test_event', True);
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Priority Normal: Should detect event on next tick');
+  
+  tree.Free();
+end;
+
+procedure Test_Priority_InterruptEvent(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+  checkNode, slowNode: TBTNodeHandle;
+begin
+  tree.Setup('InterruptEventTest');
+  tree.SetDebugLevel(dLevel);
+  g_PriorityCounter := 0;
+  g_PriorityTree := @tree;
+  
+  checkNode := tree.CreateCondition('CheckEvent', @Priority_CheckUrgentEvent);
+  slowNode := tree.CreateAction('SlowAction', @Priority_SlowAction);
+  tree.Root := tree.CreateSelector('Root', [checkNode, slowNode]);
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Priority Interrupt: Should start running slow action');
+  _Assert(g_PriorityCounter = 1, 'Priority Interrupt: Slow action should run once');
+  
+  tree.TriggerPriorityEvent('urgent_event', True);
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Priority Interrupt: Should be interrupted and fail');
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Priority Interrupt: Should detect event after restart');
+  _Assert(g_PriorityCounter = 1, 'Priority Interrupt: Slow action should not run again');
+  
+  tree.Free();
+end;
+
+procedure Test_Priority_InterruptReason(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  tree: TBehaviorTree;
+  status: EBTStatus;
+  actionNode: TBTNodeHandle;
+begin
+  tree.Setup('InterruptReasonTest');
+  tree.SetDebugLevel(dLevel);
+  g_PriorityCounter := 0;
+  g_PriorityTree := @tree;
+  
+  actionNode := tree.CreateAction('TestAction', @Priority_SlowAction);
+  tree.Root := actionNode;
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Priority Reason: Should start running');
+  
+  tree.TriggerPriorityEvent('combat_alert', 'High priority situation');
+  
+  status := tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Priority Reason: Should fail due to interrupt');
+  
+  tree.Free();
+end;
+
+type
+  TReactiveTest = record
+    Tree: TBehaviorTree;
+  end;
+  
+var
+  g_ReactiveTest: TReactiveTest;
+  g_ReactiveTaskCounter: Integer;
+
+function Reactive_LongRunningTask(): EBTStatus;
+begin
+  Inc(g_ReactiveTaskCounter);
+  Result := EBTStatus.Running;
+end;
+
+function Reactive_HighPriorityTask(): EBTStatus;
+begin
+  Inc(g_ReactiveTaskCounter);
+  Result := EBTStatus.Success;
+end;
+
+function Reactive_CheckInterruptFlag(): Boolean;
+begin
+  Result := g_ReactiveTest.Tree.Blackboard.Get('interrupt', False);
+end;
+
+function Reactive_GatherData(): EBTStatus;
+begin
+  Inc(g_ReactiveTaskCounter);
+  g_ReactiveTest.Tree.Blackboard.Put('data', g_ReactiveTest.Tree.Blackboard.Get('data', 0) + 1);
+  Result := EBTStatus.Success;
+end;
+
+procedure Test_ReactiveSelector_Interruption(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  status: EBTStatus;
+  highPriorityCond: TBTNodeHandle;
+  highPriorityAction: TBTNodeHandle;
+  highPrioritySeq: TBTNodeHandle;
+  lowPriorityAction: TBTNodeHandle;
+begin
+  g_ReactiveTest.Tree.Setup('ReactiveInterruptionTest');
+  g_ReactiveTest.Tree.SetDebugLevel(dLevel);
+  g_ReactiveTest.Tree.Blackboard.Put('interrupt', False);
+  g_ReactiveTaskCounter := 0;
+
+  highPriorityCond := g_ReactiveTest.Tree.CreateCondition('CheckInterrupt', @Reactive_CheckInterruptFlag);
+  highPriorityAction := g_ReactiveTest.Tree.CreateAction('HighPrioAction', @Reactive_HighPriorityTask);
+  highPrioritySeq := g_ReactiveTest.Tree.CreateSequence('HighPrioSeq', [highPriorityCond, highPriorityAction]);
+  lowPriorityAction := g_ReactiveTest.Tree.CreateAction('LowPrioAction', @Reactive_LongRunningTask);
+
+  g_ReactiveTest.Tree.Root := g_ReactiveTest.Tree.CreateReactiveSelector('InterruptSelector', [
+    highPrioritySeq,
+    lowPriorityAction
+  ]);
+  
+  status := g_ReactiveTest.Tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Reactive Test 1: Should be running low priority task');
+  _Assert(g_ReactiveTaskCounter = 1, 'Reactive Test 1: Low priority task should run once');
+
+  status := g_ReactiveTest.Tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Reactive Test 2: Should continue running low priority task');
+  _Assert(g_ReactiveTaskCounter = 2, 'Reactive Test 2: Low priority task should run again');
+
+  g_ReactiveTest.Tree.Blackboard.Put('interrupt', True);
+
+  status := g_ReactiveTest.Tree.Tick();
+  _Assert(status = EBTStatus.Success, 'Reactive Test 3: Should succeed after interruption');
+  _Assert(g_ReactiveTaskCounter = 3, 'Reactive Test 3: High priority task should have run');
+
+  g_ReactiveTest.Tree.Free();
+end;
+
+procedure Test_ReactiveSequence_Interruption(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  status: EBTStatus;
+  cond1, action1: TBTNodeHandle;
+begin
+  g_ReactiveTest.Tree.Setup('ReactiveSequenceTest');
+  g_ReactiveTest.Tree.SetDebugLevel(dLevel);
+  g_ReactiveTaskCounter := 0;
+  g_ReactiveTest.Tree.Blackboard.Put('cond1_ok', True);
+
+  cond1 := g_ReactiveTest.Tree.CreateBlackboardCondition('Check1', 'cond1_ok', EBBOperator.Equal, True);
+  action1 := g_ReactiveTest.Tree.CreateAction('Action1', @Reactive_LongRunningTask);
+  
+  g_ReactiveTest.Tree.Root := g_ReactiveTest.Tree.CreateReactiveSequence('InterruptSeq', [cond1, action1]);
+  
+  status := g_ReactiveTest.Tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Reactive Seq 1: Should be running');
+  _Assert(g_ReactiveTaskCounter = 1, 'Reactive Seq 1: Action1 should have run');
+
+  g_ReactiveTest.Tree.Blackboard.Put('cond1_ok', False);
+  
+  status := g_ReactiveTest.Tree.Tick();
+  _Assert(status = EBTStatus.Failure, 'Reactive Seq 2: Should fail immediately on condition change');
+  _Assert(g_ReactiveTaskCounter = 1, 'Reactive Seq 2: No new tasks should run post-interruption');
+
+  g_ReactiveTest.Tree.Free();
+end;
+
+procedure Test_DataGatherer_Basic(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+var
+  status: EBTStatus;
+  gatherer: TBTNodeHandle;
+  initialData, dataAfterSleep: Integer;
+begin
+  g_ReactiveTest.Tree.Setup('DataGathererTest');
+  g_ReactiveTest.Tree.SetDebugLevel(dLevel);
+  g_ReactiveTest.Tree.Blackboard.Put('data', 0);
+  g_ReactiveTaskCounter := 0;
+
+  gatherer := g_ReactiveTest.Tree.CreateDataGatherer('Sensor', 'data', @Reactive_GatherData, 500);
+  g_ReactiveTest.Tree.Root := gatherer;
+
+  status := g_ReactiveTest.Tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Data Gatherer 1: Should be running');
+  _Assert(g_ReactiveTest.Tree.Blackboard.Get('data', 0) = 1, 'Data Gatherer 1: Should update data immediately');
+  _Assert(g_ReactiveTaskCounter = 1, 'Data Gatherer 1: Function should be called once');
+
+  status := g_ReactiveTest.Tree.Tick();
+  _Assert(status = EBTStatus.Running, 'Data Gatherer 2: Should still be running');
+  
+  initialData := g_ReactiveTest.Tree.Blackboard.Get('data', 0);
+  Sleep(600);
+  status := g_ReactiveTest.Tree.Tick();
+  dataAfterSleep := g_ReactiveTest.Tree.Blackboard.Get('data', 0);
+  _Assert(status = EBTStatus.Running, 'Data Gatherer 3: Should still be running');
+  _Assert(dataAfterSleep > initialData, 'Data Gatherer 3: Should update after sufficient interval');
+  _Assert(g_ReactiveTest.Tree.Blackboard.Get('data', 0) = g_ReactiveTaskCounter, 'Data Gatherer 3: Data should match counter');
+
+  g_ReactiveTest.Tree.Free();
+end;
+
+procedure RunAdvancedFeaturesTests(dLevel: EBTDebugLevel = EBTDebugLevel.Silent);
+begin
+  WriteLn('Running Advanced Features Tests...');
+  
+  Test_Parallel_Logic(dLevel);
+  Test_Parallel_Concurrency(dLevel);
+  
+  Test_WaitForEventNode_Basic(dLevel);
+  Test_BroadcastEventNode_Basic(dLevel);
+  Test_EventConditionNode_Basic(dLevel);
+  Test_WaitForEvent_FindsHistorical(dLevel);
+  
+  Test_Priority_NormalEvent(dLevel);
+  Test_Priority_InterruptEvent(dLevel);
+  Test_Priority_InterruptReason(dLevel);
+  
+  Test_ReactiveSelector_Interruption(dLevel);
+  Test_ReactiveSequence_Interruption(dLevel);
+  Test_DataGatherer_Basic(dLevel);
+  
+  WriteLn('...Advanced Features Tests Passed.');
+end;

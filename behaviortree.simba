@@ -1,0 +1,41 @@
+{$DEFINE WL_BEHAVIORTREE_INCLUDED}
+(*
+# BehaviorTree
+A behavior tree library with support for sequences, selectors, decorators,
+parallel execution, subtrees, blackboard data sharing, profiling, and error handling.
+
+Credits: Developed by TazE
+
+*)
+
+{$IFNDEF WL_BEHAVIORTREE_TYPES_INCLUDED}
+  {$INCLUDE_ONCE src/types.simba}
+{$ENDIF}
+
+{$IFNDEF WL_BEHAVIORTREE_TREE_INCLUDED}
+  {$INCLUDE_ONCE src/tree.simba}
+{$ENDIF}
+
+{$IFNDEF WL_BEHAVIORTREE_ACTIONS_INCLUDED}
+  {$INCLUDE_ONCE src/actions.simba}
+{$ENDIF}
+
+{$IFNDEF WL_BEHAVIORTREE_COMPOSITES_INCLUDED}
+  {$INCLUDE_ONCE src/composites.simba}
+{$ENDIF}
+
+{$IFNDEF WL_BEHAVIORTREE_DECORATORS_INCLUDED}
+  {$INCLUDE_ONCE src/decorators.simba}
+{$ENDIF}
+
+{$IFNDEF WL_BEHAVIORTREE_REACTIVE_INCLUDED}
+  {$INCLUDE_ONCE src/reactive.simba}
+{$ENDIF}
+
+{$IFNDEF WL_BEHAVIORTREE_UTILITIES_INCLUDED}
+  {$INCLUDE_ONCE src/utilities.simba}
+{$ENDIF}
+
+{$IFNDEF WL_BEHAVIORTREE_FEATURES_INCLUDED}
+  {$INCLUDE_ONCE src/features.simba}
+{$ENDIF}
