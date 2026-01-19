@@ -13,26 +13,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Build amalgamated file
         run: |
-          VERSION="${GITHUB_REF#refs/tags/}"
           chmod +x .github/scripts/merge.sh
-          .github/scripts/merge.sh "$VERSION"
+          .github/scripts/merge.sh "${{ github.ref_name }}" "behaviortree.simba"
+          ls -la behaviortree.simba
+          head -10 behaviortree.simba
 
-      - name: Generate changelog
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
           if [[ -n "$PREV_TAG" ]]; then
-            git log --pretty=format:"- %s (%h)" "$PREV_TAG"..HEAD --no-merges > changelog.txt
+            NOTES=$(git log --pretty=format:"- %s" "$PREV_TAG"..HEAD --no-merges)
           else
-            git log --pretty=format:"- %s (%h)" --no-merges -20 > changelog.txt
+            NOTES=$(git log --pretty=format:"- %s" --no-merges -10)
           fi
 
-      - uses: ncipollo/release-action@v1
-        with:
-          artifacts: "behaviortree.simba"
-          name: "BehaviorTree ${{ github.ref_name }}"
-          bodyFile: "changelog.txt"
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          token: ${{ secrets.GITHUB_TOKEN }}
+          gh release create "${{ github.ref_name }}" \
+            behaviortree.simba \
+            --title "BehaviorTree ${{ github.ref_name }}" \
+            --notes "$NOTES"
