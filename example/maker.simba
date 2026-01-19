@@ -1,6 +1,7 @@
 {$INCLUDE_ONCE WaspLib/osrs.simba}
-{$I ../behaviortree.simba}
+{$INCLUDE_ONCE ../behaviortree.simba}
 // By TazE - Behavior Tree Example: Ultracompost Maker
+
 const
   MAX_RUNTIME_MINUTES = 120 * ONE_MINUTE;
 

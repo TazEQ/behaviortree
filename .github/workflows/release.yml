@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build amalgamated file
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/}"
+          chmod +x .github/scripts/merge.sh
+          .github/scripts/merge.sh "$VERSION"
+
+      - name: Generate changelog
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [[ -n "$PREV_TAG" ]]; then
+            git log --pretty=format:"- %s (%h)" "$PREV_TAG"..HEAD --no-merges > changelog.txt
+          else
+            git log --pretty=format:"- %s (%h)" --no-merges -20 > changelog.txt
+          fi
+
+      - uses: ncipollo/release-action@v1
+        with:
+          artifacts: "behaviortree.simba"
+          name: "BehaviorTree ${{ github.ref_name }}"
+          bodyFile: "changelog.txt"
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          token: ${{ secrets.GITHUB_TOKEN }}
